@@ -16,7 +16,7 @@ import struct
 import sys
 import time
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 USE_COLOR = False
@@ -382,11 +382,16 @@ def main(argv=None):
             stats_color,
         ))
         if rtts:
-            print(paint(
-                "rtt min/avg/max: %.3f/%.3f/%.3f ms"
-                % (summary["min_ms"], summary["avg_ms"], summary["max_ms"]),
-                stats_color,
-            ))
+            values = [
+                paint("%.3f" % summary["min_ms"], rtt_color(summary["min_ms"])),
+                paint("%.3f" % summary["avg_ms"], rtt_color(summary["avg_ms"])),
+                paint("%.3f" % summary["max_ms"], rtt_color(summary["max_ms"])),
+            ]
+            print(
+                paint("rtt min/avg/max: ", C_YELLOW)
+                + paint("/", C_YELLOW).join(values)
+                + paint(" ms", C_YELLOW)
+            )
     return 0 if received else 1
 
 
