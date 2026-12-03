@@ -2,9 +2,9 @@
 """tcping — minimal TCP ping with direct DNS resolution.
 
 Standalone single-file tool: no third-party packages, no compile step.
-On jump-sz the Nix wrapper runs it as the `nettest` UID so traffic bypasses
-mihomo's tun/fake-ip; on a PC/Pi it can be installed directly and runs as the
-current user.
+On the gateway host the Nix wrapper runs it as the `nettest` UID so traffic
+bypasses mihomo tun/fake-ip; on a PC/Pi it can be installed directly and runs
+as the current user.
 """
 
 import ipaddress
@@ -17,7 +17,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 USE_COLOR = False
@@ -337,7 +337,7 @@ def main(argv=None):
 
     if fake_net is not None and ipaddress.ip_address(ip) in fake_net:
         print("解析到 fake-ip %s；本机 DNS 被 mihomo 接管。" % ip, file=sys.stderr)
-        print("请在 jump-sz 上用 tcping（Nix wrapper 会切到 nettest UID），或改用真实 IP。", file=sys.stderr)
+        print("请在代理网关机器上运行 tcping（使用直连 UID wrapper），或改用真实 IP。", file=sys.stderr)
         return 1
 
     results = []

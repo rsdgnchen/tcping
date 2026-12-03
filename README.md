@@ -67,24 +67,24 @@ duration: 1.1s (2026-12-04 00:52:16 -> 2026-12-04 00:52:17)
 
 ## 远端使用（推荐）
 
-如果 PC / 树莓派走 jump-sz 网关，本地跑 tcping 仍会被 fake-ip/透明代理影响；
-推荐 SSH 到 jump-sz 上执行。
+如果客户端走代理网关，本地跑 tcping 仍会被 fake-ip/透明代理影响；
+推荐 SSH 到网关执行。
 
 ### SSH Host
 
 `~/.ssh/config`（Windows：`%USERPROFILE%\.ssh\config`）：
 
 ```sshconfig
-Host Jump-sz
-    HostName 192.168.31.3
-    User yaha
+Host gateway
+    HostName <gateway-ip>
+    User <user>
     Port 15323
-    IdentityFile ~/.ssh/id_ed25519_Jump-sz
+    IdentityFile ~/.ssh/id_ed25519_gateway
 ```
 
 ```bash
 chmod 700 ~/.ssh
-chmod 600 ~/.ssh/config ~/.ssh/id_ed25519_Jump-sz
+chmod 600 ~/.ssh/config ~/.ssh/id_ed25519_gateway
 ```
 
 ### 别名 / 函数
@@ -93,55 +93,62 @@ zsh / bash（`~/.zshrc` / `~/.bashrc`）：
 
 ```bash
 tcd() {
-  ssh -t Jump-sz -- tcping-direct "$@"
+  ssh -t gateway -- tcping-direct "$@"
 }
 ```
 
 ```bash
+source ~/.zshrc      # bash: source ~/.bashrc
 tcd github.com 443 -c 4
 ```
+
+把 `gateway` / `<gateway-ip>` / `<user>` 换成实际的 SSH Host、地址和用户名。
 
 `-t` 会分配远端 TTY，颜色才会显示；脚本/JSON 场景不要加 `-t`。
 
 简单 alias：
 
 ```bash
-alias tcd='ssh -t Jump-sz -- tcping-direct'
+alias tcd='ssh -t gateway -- tcping-direct'
 ```
 
 确定本地 `tcping` 只用于海外测试时，也可以：
 
 ```bash
-alias tcping='ssh -t Jump-sz -- tcping-direct'
+alias tcping='ssh -t gateway -- tcping-direct'
 ```
 
-但这样本地 `tcping` 都会从 jump-sz 测，不适合测局域网设备。
+但这样本地 `tcping` 都会从网关测，不适合测局域网设备。
 
 ### Windows
 
 PowerShell（`$PROFILE`）：
 
 ```powershell
-function tcd { ssh -t Jump-sz -- tcping-direct $args }
+function tcd { ssh -t gateway -- tcping-direct $args }
+```
+
+```powershell
+. $PROFILE
 ```
 
 cmd：
 
 ```cmd
-doskey tcd=ssh -t Jump-sz -- tcping-direct $*
+doskey tcd=ssh -t gateway -- tcping-direct $*
 ```
 
 ### JSON / 脚本
 
 ```bash
 # 不加 -t，避免 PTY 影响 JSON
-ssh Jump-sz -- tcping-direct -j 1.1.1.1 53 -c 1
+ssh gateway -- tcping-direct -j 1.1.1.1 53 -c 1
 ```
 
 ## 说明
 
 - `tcping` 只解决 DNS/fake-ip 下的“真实 IP 解析 + TCP 探测”；
   如果所在网络把普通 UDP DNS 劫持成 fake-ip，脚本会提示 `fake-ip`，请换用可信 DNS/真实 IP，或在网关机器上运行。
-- 在 `jump-sz` 上，NixOS 配置 `nixos-jump-sz` 会把该脚本包成 UID 990 的 `tcping`；
+- 在代理网关的 NixOS 配置中，脚本会被包成 UID 990 的 `tcping`；
   这个独立仓库主要给 PC / 树莓派等客户端 curl 安装用。
-- 本仓库与 `nixos-jump-sz/scripts/tcping.py` 保持同步；改脚本时两边都要更新。
+- 本仓库与 NixOS 配置仓库中的 `scripts/tcping.py` 保持同步；改脚本时两边都要更新。
