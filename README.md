@@ -4,8 +4,9 @@
 
 - 自己构造 DNS A/AAAA 查询，直接问 `223.5.5.5` / `119.29.29.29`
 - 用标准库 `socket` 做 TCP connect 并计时
-- 首行与统计标签：白色
+- 首行、统计标题、丢包行、last success/failure 时间：白色
 - 探测行延迟配色：`<100ms` 绿，`100-399ms` 黄，`>=400ms` 红
+- `successful` 数值绿色，`unsuccessful` 数值红色
 - `rtt min/avg/max` 标签白色，三个值分别按各自延迟着色
 - 检测到 `198.18.x`（mihomo fake-ip）会直接报错，不输出假结果
 
@@ -48,6 +49,21 @@ tcping -j 1.1.1.1 53 -c 1
 | `-v/--version` | 版本 |
 
 颜色默认只在 TTY 下开启；管道、`-j`、`NO_COLOR=1`、`TERM=dumb` 自动关闭。
+
+## 统计输出
+
+```text
+--- github.com:443 TCPing statistics ---
+2 probes transmitted on port 443 | 2 received, 0.0% packet loss
+successful: 2 | unsuccessful: 0
+last success: 2026-12-04 00:52:17 | last failure: never
+rtt min/avg/max: 92.279/96.059/99.839 ms
+duration: 1.1s (2026-12-04 00:52:16 -> 2026-12-04 00:52:17)
+```
+
+`-j` 的 `summary` 包含：`sent`、`received`、`loss_percent`、`successful`、
+`unsuccessful`、`min_ms`、`avg_ms`、`max_ms`、`last_success`、`last_failure`、
+`started_at`、`ended_at`、`duration_s`；每个 probe 额外带 `at`。
 
 ## 远端使用（推荐）
 

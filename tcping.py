@@ -15,8 +15,9 @@ import socket
 import struct
 import sys
 import time
+from datetime import datetime
 
-VERSION = "1.2.2"
+VERSION = "1.3.0"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 USE_COLOR = False
@@ -40,6 +41,18 @@ def rtt_color(rtt):
     if rtt < 400:
         return C_YELLOW
     return C_RED
+
+
+def now_local():
+    return datetime.now().astimezone()
+
+
+def fmt_ts(dt):
+    return dt.strftime("%Y-%m-%d %H:%M:%S") if dt else "never"
+
+
+def iso_ts(dt):
+    return dt.isoformat(timespec="seconds") if dt else None
 
 
 def usage():
@@ -328,13 +341,23 @@ def main(argv=None):
         return 1
 
     results = []
+    started_at = now_local()
+    ended_at = started_at
+    last_success = None
+    last_failure = None
+
     if not json_out:
         print(paint("TCPinging %s (%s) on port %s" % (host, ip, port), C_WHITE))
 
     try:
         while count == 0 or len(results) < count:
             ok, rtt, err = probe(ip, port, timeout)
-            results.append({"ok": ok, "rtt_ms": rtt, "error": err})
+            ended_at = now_local()
+            results.append({"ok": ok, "rtt_ms": rtt, "error": err, "at": iso_ts(ended_at)})
+            if ok:
+                last_success = ended_at
+            else:
+                last_failure = ended_at
             if not json_out:
                 if ok:
                     print(paint(
@@ -356,13 +379,21 @@ def main(argv=None):
     sent = len(results)
     received = sum(1 for r in results if r["ok"])
     rtts = [r["rtt_ms"] for r in results if r["rtt_ms"] is not None]
+    duration_s = max(0.0, (ended_at - started_at).total_seconds())
     summary = {
         "sent": sent,
         "received": received,
         "loss_percent": round((sent - received) * 100.0 / sent, 2) if sent else 0.0,
+        "successful": received,
+        "unsuccessful": sent - received,
         "min_ms": round(min(rtts), 3) if rtts else None,
         "avg_ms": round(sum(rtts) / len(rtts), 3) if rtts else None,
         "max_ms": round(max(rtts), 3) if rtts else None,
+        "last_success": iso_ts(last_success),
+        "last_failure": iso_ts(last_failure),
+        "started_at": iso_ts(started_at),
+        "ended_at": iso_ts(ended_at),
+        "duration_s": round(duration_s, 3),
     }
 
     if json_out:
@@ -374,12 +405,25 @@ def main(argv=None):
             "summary": summary,
         }, ensure_ascii=False))
     else:
-        print(paint("--- %s TCPing statistics ---" % host, C_WHITE))
+        print()
+        print(paint("--- %s:%s TCPing statistics ---" % (host, port), C_WHITE))
         print(paint(
-            "%s probes transmitted, %s received, %s%% packet loss"
-            % (sent, received, summary["loss_percent"]),
+            "%s probes transmitted on port %s | %s received, %s%% packet loss"
+            % (sent, port, received, summary["loss_percent"]),
             C_WHITE,
         ))
+        print(
+            paint("successful: ", C_WHITE)
+            + paint(str(received), C_GREEN)
+            + paint(" | unsuccessful: ", C_WHITE)
+            + paint(str(sent - received), C_RED)
+        )
+        print(
+            paint("last success: ", C_WHITE)
+            + paint(fmt_ts(last_success), C_WHITE)
+            + paint(" | last failure: ", C_WHITE)
+            + paint(fmt_ts(last_failure), C_WHITE)
+        )
         if rtts:
             values = [
                 paint("%.3f" % summary["min_ms"], rtt_color(summary["min_ms"])),
@@ -391,6 +435,11 @@ def main(argv=None):
                 + paint("/", C_WHITE).join(values)
                 + paint(" ms", C_WHITE)
             )
+        print(paint(
+            "duration: %.1fs (%s -> %s)"
+            % (duration_s, fmt_ts(started_at), fmt_ts(ended_at)),
+            C_WHITE,
+        ))
     return 0 if received else 1
 
 
