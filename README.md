@@ -48,6 +48,79 @@ tcping -j 1.1.1.1 53 -c 1
 
 颜色默认只在 TTY 下开启；管道、`-j`、`NO_COLOR=1`、`TERM=dumb` 自动关闭。
 
+## 远端使用（推荐）
+
+如果 PC / 树莓派走 jump-sz 网关，本地跑 tcping 仍会被 fake-ip/透明代理影响；
+推荐 SSH 到 jump-sz 上执行。
+
+### SSH Host
+
+`~/.ssh/config`（Windows：`%USERPROFILE%\.ssh\config`）：
+
+```sshconfig
+Host Jump-sz
+    HostName 192.168.31.3
+    User yaha
+    Port 15323
+    IdentityFile ~/.ssh/id_ed25519_Jump-sz
+```
+
+```bash
+chmod 700 ~/.ssh
+chmod 600 ~/.ssh/config ~/.ssh/id_ed25519_Jump-sz
+```
+
+### 别名 / 函数
+
+zsh / bash（`~/.zshrc` / `~/.bashrc`）：
+
+```bash
+tcd() {
+  ssh -t Jump-sz -- tcping-direct "$@"
+}
+```
+
+```bash
+tcd github.com 443 -c 4
+```
+
+`-t` 会分配远端 TTY，颜色才会显示；脚本/JSON 场景不要加 `-t`。
+
+简单 alias：
+
+```bash
+alias tcd='ssh -t Jump-sz -- tcping-direct'
+```
+
+确定本地 `tcping` 只用于海外测试时，也可以：
+
+```bash
+alias tcping='ssh -t Jump-sz -- tcping-direct'
+```
+
+但这样本地 `tcping` 都会从 jump-sz 测，不适合测局域网设备。
+
+### Windows
+
+PowerShell（`$PROFILE`）：
+
+```powershell
+function tcd { ssh -t Jump-sz -- tcping-direct $args }
+```
+
+cmd：
+
+```cmd
+doskey tcd=ssh -t Jump-sz -- tcping-direct $*
+```
+
+### JSON / 脚本
+
+```bash
+# 不加 -t，避免 PTY 影响 JSON
+ssh Jump-sz -- tcping-direct -j 1.1.1.1 53 -c 1
+```
+
 ## 说明
 
 - `tcping` 只解决 DNS/fake-ip 下的“真实 IP 解析 + TCP 探测”；
