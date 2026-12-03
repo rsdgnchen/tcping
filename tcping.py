@@ -16,7 +16,7 @@ import struct
 import sys
 import time
 
-VERSION = "1.2.1"
+VERSION = "1.2.2"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 USE_COLOR = False
@@ -24,6 +24,7 @@ C_RESET = "\033[0m"
 C_RED = "\033[31m"
 C_GREEN = "\033[32m"
 C_YELLOW = "\033[33m"
+C_WHITE = "\033[37m"
 
 
 def paint(text, code):
@@ -328,7 +329,7 @@ def main(argv=None):
 
     results = []
     if not json_out:
-        print(paint("TCPinging %s (%s) on port %s" % (host, ip, port), C_YELLOW))
+        print(paint("TCPinging %s (%s) on port %s" % (host, ip, port), C_WHITE))
 
     try:
         while count == 0 or len(results) < count:
@@ -373,13 +374,11 @@ def main(argv=None):
             "summary": summary,
         }, ensure_ascii=False))
     else:
-        avg = summary["avg_ms"]
-        stats_color = rtt_color(avg) if avg is not None else C_RED
-        print(paint("--- %s TCPing statistics ---" % host, stats_color))
+        print(paint("--- %s TCPing statistics ---" % host, C_WHITE))
         print(paint(
             "%s probes transmitted, %s received, %s%% packet loss"
             % (sent, received, summary["loss_percent"]),
-            stats_color,
+            C_WHITE,
         ))
         if rtts:
             values = [
@@ -388,9 +387,9 @@ def main(argv=None):
                 paint("%.3f" % summary["max_ms"], rtt_color(summary["max_ms"])),
             ]
             print(
-                paint("rtt min/avg/max: ", C_YELLOW)
-                + paint("/", C_YELLOW).join(values)
-                + paint(" ms", C_YELLOW)
+                paint("rtt min/avg/max: ", C_WHITE)
+                + paint("/", C_WHITE).join(values)
+                + paint(" ms", C_WHITE)
             )
     return 0 if received else 1
 
