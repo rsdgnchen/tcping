@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""tcping — minimal TCP ping with direct DNS resolution.
+
+Standalone single-file tool: no third-party packages, no compile step.
+On jump-sz the Nix wrapper runs it as the `nettest` UID so traffic bypasses
+mihomo's tun/fake-ip; on a PC/Pi it can be installed directly and runs as the
+current user.
+"""
+
+import ipaddress
+import json
+import os
+import random
+import socket
+import struct
+import sys
+import time
+
+VERSION = "1.2.0"
+DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
+
+USE_COLOR = False
+C_RESET = "\033[0m"
+C_RED = "\033[31m"
+C_GREEN = "\033[32m"
+C_YELLOW = "\033[33m"
+
+
+def paint(text, code):
+    if not USE_COLOR or not code:
+        return text
+    return code + text + C_RESET
+
+
+def rtt_color(rtt):
+    """延迟配色：<100ms 绿，100-399ms 黄，>=400ms 红。"""
+    if rtt < 100:
+        return C_GREEN
+    if rtt < 400:
+        return C_YELLOW
+    return C_RED
+
+
+def usage():
+    print(
+        """用法: tcping <host/ip> <port> [选项]
+
+选项:
+  -c, --count N       探测次数，0 = 不限（默认 0，Ctrl+C 结束）
+  -i, --interval SEC  探测间隔秒数（默认 1）
+  -t, --timeout SEC   单次超时秒数（默认 3）
+  -4, --ipv4          只解析 IPv4
+  -6, --ipv6          只解析 IPv6
+  -j, --json          JSON 输出
+  --dns SERVERS       DNS 服务器，逗号分隔（默认 223.5.5.5,119.29.29.29）
+  --color MODE        颜色：auto（默认）/ always / never
+  --no-color          等价于 --color never
+  -h, --help          显示帮助
+  -v, --version       显示版本
+
+示例:
+  tcping 1.1.1.1 443 -c 4
+  tcping -c 4 github.com 443
+  tcping -6 -c 4 2606:4700:4700::1111 443
+"""
+    )
+
+
+def encode_name(name):
+    out = b""
+    for label in name.rstrip(".").split("."):
+        raw = label.encode("idna")
+        if not raw or len(raw) > 63:
+            raise ValueError("invalid DNS label: %r" % label)
+        out += bytes([len(raw)]) + raw
+    return out + b"\x00"
+
+
+def read_name(data, off):
+    labels = []
+    jumped = False
+    next_off = off
+    seen = set()
+    while True:
+        if off >= len(data):
+            raise ValueError("truncated DNS name")
+        length = data[off]
+        if length & 0xC0 == 0xC0:
+            if off + 1 >= len(data):
+                raise ValueError("truncated DNS pointer")
+            ptr = ((length & 0x3F) << 8) | data[off + 1]
+            if not jumped:
+                next_off = off + 2
+                jumped = True
+            if ptr in seen:
+                raise ValueError("DNS pointer loop")
+            seen.add(ptr)
+            off = ptr
+            continue
+        if length == 0:
+            off += 1
+            if not jumped:
+                next_off = off
+            return ".".join(labels), next_off
+        if off + 1 + length > len(data):
+            raise ValueError("truncated DNS label")
+        labels.append(data[off + 1:off + 1 + length].decode("idna"))
+        off += 1 + length
+
+
+def dns_query(name, qtype, server, timeout):
+    tid = random.randrange(0, 65536)
+    packet = (
+        struct.pack("!HHHHHH", tid, 0x0100, 1, 0, 0, 0)
+        + encode_name(name)
+        + struct.pack("!HH", qtype, 1)
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.settimeout(timeout)
+        sock.sendto(packet, (server, 53))
+        data, _ = sock.recvfrom(4096)
+    finally:
+        sock.close()
+
+    if len(data) < 12:
+        raise ValueError("short DNS response")
+    rid, flags, qdcount, ancount, _, _ = struct.unpack("!HHHHHH", data[:12])
+    if rid != tid or (flags & 0x000F):
+        return [], []
+
+    off = 12
+    for _ in range(qdcount):
+        _, off = read_name(data, off)
+        off += 4
+
+    ips = []
+    cnames = []
+    for _ in range(ancount):
+        _, off = read_name(data, off)
+        if off + 10 > len(data):
+            raise ValueError("truncated DNS record")
+        rtype, _, _, rdlen = struct.unpack("!HHIH", data[off:off + 10])
+        rdata_start = off + 10
+        off = rdata_start + rdlen
+        if off > len(data):
+            raise ValueError("truncated DNS rdata")
+        if rtype == 1 and rdlen == 4:
+            ips.append(socket.inet_ntop(socket.AF_INET, data[rdata_start:off]))
+        elif rtype == 28 and rdlen == 16:
+            ips.append(socket.inet_ntop(socket.AF_INET6, data[rdata_start:off]))
+        elif rtype == 5:
+            try:
+                cname, _ = read_name(data, rdata_start)
+                cnames.append(cname)
+            except ValueError:
+                pass
+    return ips, cnames
+
+
+def resolve(name, qtype, servers, timeout, depth=0):
+    for server in servers:
+        try:
+            ips, cnames = dns_query(name, qtype, server, timeout)
+        except (OSError, ValueError):
+            continue
+        if ips:
+            return ips
+        if cnames and depth < 3:
+            for cname in cnames:
+                found = resolve(cname, qtype, servers, timeout, depth + 1)
+                if found:
+                    return found
+    return []
+
+
+def parse_args(argv):
+    count = 0
+    interval = 1.0
+    timeout = 3.0
+    family = 0
+    json_out = False
+    color_mode = "auto"
+    servers = list(DEFAULT_DNS)
+    positional = []
+
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-h", "--help"):
+            usage()
+            raise SystemExit(0)
+        if arg in ("-v", "--version"):
+            print("tcping", VERSION)
+            raise SystemExit(0)
+        if arg in ("-4", "--ipv4"):
+            family = 4
+            i += 1
+        elif arg in ("-6", "--ipv6"):
+            family = 6
+            i += 1
+        elif arg in ("-j", "--json"):
+            json_out = True
+            i += 1
+        elif arg == "--no-color":
+            color_mode = "never"
+            i += 1
+        elif arg == "--color":
+            if i + 1 >= len(argv):
+                raise SystemExit("缺少参数: --color")
+            color_mode = argv[i + 1]
+            if color_mode not in ("auto", "always", "never"):
+                raise SystemExit("--color 必须是 auto/always/never")
+            i += 2
+        elif arg in ("-c", "--count", "-i", "--interval", "-t", "--timeout", "--dns"):
+            if i + 1 >= len(argv):
+                raise SystemExit("缺少参数: " + arg)
+            value = argv[i + 1]
+            if arg in ("-c", "--count"):
+                count = int(value)
+                if count < 0:
+                    raise SystemExit("count 不能为负数")
+            elif arg in ("-i", "--interval"):
+                interval = float(value)
+                if interval < 0:
+                    raise SystemExit("interval 不能为负数")
+            elif arg in ("-t", "--timeout"):
+                timeout = float(value)
+                if timeout <= 0:
+                    raise SystemExit("timeout 必须大于 0")
+            else:
+                servers = [x.strip() for x in value.split(",") if x.strip()]
+                if not servers:
+                    raise SystemExit("--dns 不能为空")
+            i += 2
+        elif arg.startswith("-"):
+            raise SystemExit("未知参数: " + arg)
+        else:
+            positional.append(arg)
+            i += 1
+
+    if len(positional) != 2:
+        usage()
+        raise SystemExit(2)
+    return positional[0], int(positional[1]), count, interval, timeout, family, json_out, color_mode, servers
+
+
+def literal_ip(host):
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    return str(addr), (6 if addr.version == 6 else 4)
+
+
+def probe(ip, port, timeout):
+    is6 = ":" in ip
+    family = socket.AF_INET6 if is6 else socket.AF_INET
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    start = time.perf_counter()
+    try:
+        if is6:
+            sock.connect((ip, port, 0, 0))
+        else:
+            sock.connect((ip, port))
+        return True, (time.perf_counter() - start) * 1000.0, None
+    except OSError as exc:
+        return False, None, str(exc)
+    finally:
+        sock.close()
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    try:
+        host, port, count, interval, timeout, family, json_out, color_mode, servers = parse_args(argv)
+    except (ValueError, SystemExit) as exc:
+        if isinstance(exc, SystemExit) and exc.code == 0:
+            return 0
+        if str(exc):
+            print(exc, file=sys.stderr)
+        return 2
+
+    if not (1 <= port <= 65535):
+        print("端口必须在 1-65535", file=sys.stderr)
+        return 2
+
+    global USE_COLOR
+    if json_out or color_mode == "never":
+        USE_COLOR = False
+    elif color_mode == "always":
+        USE_COLOR = True
+    else:
+        USE_COLOR = (
+            sys.stdout.isatty()
+            and os.environ.get("TERM", "") != "dumb"
+            and "NO_COLOR" not in os.environ
+        )
+
+    try:
+        fake_net = ipaddress.ip_network("198.18.0.0/15")
+    except ValueError:
+        fake_net = None
+
+    literal = literal_ip(host)
+    if literal:
+        ip, ip_family = literal
+        if family and family != ip_family:
+            print("目标 IP 与 -4/-6 冲突", file=sys.stderr)
+            return 2
+    else:
+        qtypes = [1] if family == 4 else [28] if family == 6 else [1, 28]
+        ip = ""
+        for qtype in qtypes:
+            ips = resolve(host, qtype, servers, timeout)
+            if ips:
+                ip = ips[0]
+                break
+        if not ip:
+            print("无法解析 %s（或 DNS 被污染）" % host, file=sys.stderr)
+            return 1
+
+    if fake_net is not None and ipaddress.ip_address(ip) in fake_net:
+        print("解析到 fake-ip %s；本机 DNS 被 mihomo 接管。" % ip, file=sys.stderr)
+        print("请在 jump-sz 上用 tcping（Nix wrapper 会切到 nettest UID），或改用真实 IP。", file=sys.stderr)
+        return 1
+
+    results = []
+    if not json_out:
+        print(paint("TCPinging %s (%s) on port %s" % (host, ip, port), C_YELLOW))
+
+    try:
+        while count == 0 or len(results) < count:
+            ok, rtt, err = probe(ip, port, timeout)
+            results.append({"ok": ok, "rtt_ms": rtt, "error": err})
+            if not json_out:
+                if ok:
+                    print(paint(
+                        "Reply from %s (%s) on port %s time=%.3f ms" % (ip, ip, port, rtt),
+                        rtt_color(rtt),
+                    ))
+                else:
+                    print(paint(
+                        "No reply from %s (%s) on port %s (%s)" % (ip, ip, port, err),
+                        C_RED,
+                    ))
+            if count and len(results) >= count:
+                break
+            time.sleep(interval)
+    except KeyboardInterrupt:
+        if not json_out:
+            print()
+
+    sent = len(results)
+    received = sum(1 for r in results if r["ok"])
+    rtts = [r["rtt_ms"] for r in results if r["rtt_ms"] is not None]
+    summary = {
+        "sent": sent,
+        "received": received,
+        "loss_percent": round((sent - received) * 100.0 / sent, 2) if sent else 0.0,
+        "min_ms": round(min(rtts), 3) if rtts else None,
+        "avg_ms": round(sum(rtts) / len(rtts), 3) if rtts else None,
+        "max_ms": round(max(rtts), 3) if rtts else None,
+    }
+
+    if json_out:
+        print(json.dumps({
+            "host": host,
+            "ip": ip,
+            "port": port,
+            "probes": results,
+            "summary": summary,
+        }, ensure_ascii=False))
+    else:
+        avg = summary["avg_ms"]
+        stats_color = rtt_color(avg) if avg is not None else C_RED
+        print(paint("--- %s TCPing statistics ---" % host, stats_color))
+        print(paint(
+            "%s probes transmitted, %s received, %s%% packet loss"
+            % (sent, received, summary["loss_percent"]),
+            stats_color,
+        ))
+        if rtts:
+            print(paint(
+                "rtt min/avg/max: %.3f/%.3f/%.3f ms"
+                % (summary["min_ms"], summary["avg_ms"], summary["max_ms"]),
+                stats_color,
+            ))
+    return 0 if received else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
