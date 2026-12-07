@@ -25,7 +25,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.6.2"
+VERSION = "1.6.3"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
@@ -296,18 +296,49 @@ def _windows_auto_interface_fallback(iphlpapi):
     return relaxed[0] if relaxed else None
 
 
+def _windows_powershell_auto():
+    """最后兜底：让 Windows 自己报告哪个接口有 IPv4 默认网关。"""
+    script = (
+        "Get-NetIPConfiguration -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.IPv4DefaultGateway -and "
+        "$_.InterfaceAlias -notmatch 'Mihomo|Clash|TUN|wintun|WSL|Loopback|VPN|WireGuard|OpenVPN' } | "
+        "Select-Object -First 1 -ExpandProperty InterfaceIndex"
+    )
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for exe in ("powershell.exe", "pwsh.exe"):
+        try:
+            proc = subprocess.run(
+                [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, errors="replace", timeout=5,
+                creationflags=flags,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in reversed(proc.stdout.splitlines()):
+            line = line.strip()
+            if line.isdigit() and int(line) > 0:
+                return int(line)
+    return None
+
+
 def _windows_auto_interface_impl():
     try:
         iphlpapi = ctypes.windll.iphlpapi
     except AttributeError:
-        return None
+        return _windows_powershell_auto()
     try:
         index = _windows_auto_interface_from_routes(iphlpapi)
     except Exception:
         index = None
     if index is not None:
         return index
-    return _windows_auto_interface_fallback(iphlpapi)
+    try:
+        index = _windows_auto_interface_fallback(iphlpapi)
+    except Exception:
+        index = None
+    if index is not None:
+        return index
+    return _windows_powershell_auto()
 
 
 def _windows_auto_interface():
