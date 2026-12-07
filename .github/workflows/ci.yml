@@ -174,8 +174,6 @@ jobs:
       - name: List interfaces
         run: |
           python tcping.py -L
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          exit 0
 
       - name: Default probe
         run: |
