@@ -52,8 +52,7 @@ sudo install -m 755 /tmp/tcping.py /usr/local/bin/tcping
 tcping -v
 ```
 
-需要 Python 3.8+（CI 覆盖 3.12/3.13）。内网环境可用部署文档里的 Gitea 镜像
-地址替换上面的 URL。
+需要 Python 3.8+（CI 覆盖 3.12/3.13）。GitHub 是唯一来源，内网也直接使用上面的地址。
 
 ### Windows
 
