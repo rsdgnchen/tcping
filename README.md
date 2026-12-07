@@ -423,6 +423,100 @@ started_at, ended_at, duration_s
 NixOS 部署侧按 commit 固定引用本仓库的 `tcping.py`（`fetchurl` + sha256），
 升级时更新引用地址和 hash。改脚本时两边保持同步。
 
+## Debian / 通用 Linux 网关
+
+适用：Debian/Ubuntu 网关跑 mihomo/Clash tun，希望 `tcping` 绕过 tun/fake-ip。
+做法与 NixOS 的 `nettest.nix` 相同：**专用系统用户 + UID 策略路由 + sudo wrapper**。
+
+### 1. 安装脚本
+
+```bash
+sudo install -d -m 755 /usr/local/lib/tcping
+sudo curl -fSsL -o /usr/local/lib/tcping/tcping.py \
+  https://raw.githubusercontent.com/rsdgnchen/tcping/main/tcping.py
+sudo chmod 755 /usr/local/lib/tcping/tcping.py
+```
+
+### 2. 专用用户
+
+```bash
+# 990 被占用就换一个，后面 ip rule 的 uidrange 同步改
+getent passwd 990 >/dev/null || sudo useradd --system --uid 990 \
+  --no-create-home --shell /usr/sbin/nologin nettest
+```
+
+### 3. 策略路由（systemd 持久化）
+
+```bash
+sudo tee /etc/systemd/system/tcping-iprule.service >/dev/null <<'EOF'
+[Unit]
+Description=tcping direct UID policy routing
+After=network-online.target mihomo.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'ip rule add uidrange 990-990 lookup main pref 100 2>/dev/null || true; ip -6 rule add uidrange 990-990 lookup main pref 100 2>/dev/null || true'
+ExecStop=/bin/sh -c 'ip rule del uidrange 990-990 lookup main pref 100 2>/dev/null || true; ip -6 rule del uidrange 990-990 lookup main pref 100 2>/dev/null || true'
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now tcping-iprule.service
+```
+
+- `pref 100` 要排在 mihomo/Clash 的 tun 规则之前；先 `ip rule show` 看现有规则，必要时调小；
+- `lookup main` 依赖主路由表里有真实默认路由；如果 `main` 没有默认路由，先修 Debian 网关的默认路由；
+- 没有 tun 的普通 Debian 网关不需要这一节，直接装脚本即可。
+
+### 4. wrapper + sudoers
+
+```bash
+sudo tee /usr/local/bin/tcping >/dev/null <<'EOF'
+#!/bin/sh
+exec sudo -u nettest /usr/bin/python3 /usr/local/lib/tcping/tcping.py "$@"
+EOF
+sudo chmod 755 /usr/local/bin/tcping
+sudo ln -sf /usr/local/bin/tcping /usr/local/bin/tcping-direct
+
+# 让登录用户能免密以 nettest 身份执行；yaha 换成你的用户
+sudo tee /etc/sudoers.d/tcping >/dev/null <<'EOF'
+Defaults:yaha !requiretty
+yaha ALL=(nettest) NOPASSWD: /usr/bin/python3 /usr/local/lib/tcping/tcping.py *
+EOF
+sudo chmod 440 /etc/sudoers.d/tcping
+sudo visudo -cf /etc/sudoers.d/tcping
+```
+
+- `tcping-direct` 只是同一个 wrapper 的别名，行为与 `tcping` 完全一致；
+- 如果只给 root 用，可去掉 sudoers，wrapper 直接 `exec /usr/bin/python3 ...`。
+
+### 5. 验证
+
+```bash
+ip rule show | grep 990
+sudo -u nettest ip route get 1.1.1.1        # 应走 main 的真实默认路由，不是 tun
+tcping -v
+tcping 1.1.1.1 53 -c 4
+tcping-direct 1.1.1.1 53 -c 4
+```
+
+预期：`tcping` 与 `tcping-direct` 输出一致；不再报 `198.18.x` fake-ip；
+RTT 是网关到目标的真实延迟。
+
+### 6. 仍然走代理时
+
+如果 `sudo -u nettest ip route get 1.1.1.1` 仍显示 tun：
+
+- `ip rule show` 里 UID 990 的规则被 mihomo/Clash 的规则抢先：把 `pref 100` 调小；
+- mihomo/Clash 用 `iptables REDIRECT/TPROXY` 而非纯 tun：需要在防火墙里按
+  `--uid-owner 990` 放行/跳过，否则 `ip rule` 也救不了；
+- DNS 仍返回 fake-ip：检查 DNS 劫持是否也命中了 UID 990；必要时对 UID 990
+  跳过 DNS 劫持。
+
 ## License
 
 MIT，见 [LICENSE](LICENSE)。
