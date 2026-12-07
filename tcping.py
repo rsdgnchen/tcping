@@ -25,7 +25,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.6.1"
+VERSION = "1.6.2"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
@@ -112,11 +112,11 @@ VIRTUAL_IFACE_PREFIXES = (
 MAC_IP_BOUND_IF = 25
 MAC_IPV6_BOUND_IF = 125
 
-WINDOWS_VIRTUAL_WORDS = (
+WINDOWS_TUN_WORDS = (
     "wintun", "mihomo", "clash", "tun", "tap", "vpn",
     "wireguard", "openvpn", "meta", "sing-box",
-    "hyper-v", "vmware", "virtualbox",
 )
+WINDOWS_VIRTUAL_WORDS = WINDOWS_TUN_WORDS + ("hyper-v", "vmware", "virtualbox")
 
 
 class _MIB_IPFORWARDROW(ctypes.Structure):
@@ -206,7 +206,7 @@ _IP_ADAPTER_INFO._fields_ = [
 ]
 
 
-def _windows_is_physical(index, iphlpapi):
+def _windows_if_ok(index, iphlpapi, allow_virtual=False):
     row = _MIB_IFROW()
     row.dwIndex = index
     if iphlpapi.GetIfEntry(ctypes.byref(row)) != 0:
@@ -215,7 +215,12 @@ def _windows_is_physical(index, iphlpapi):
         return False
     length = min(int(row.dwDescrLen), 256)
     desc = bytes(row.bDescr[:length]).decode("ascii", "ignore").lower()
-    return not any(word in desc for word in WINDOWS_VIRTUAL_WORDS)
+    words = WINDOWS_TUN_WORDS if allow_virtual else WINDOWS_VIRTUAL_WORDS
+    return not any(word in desc for word in words)
+
+
+def _windows_is_physical(index, iphlpapi):
+    return _windows_if_ok(index, iphlpapi)
 
 
 def _windows_auto_interface_from_routes(iphlpapi):
@@ -269,6 +274,7 @@ def _windows_auto_interface_fallback(iphlpapi):
     if iphlpapi.GetAdaptersInfo(adapter, ctypes.byref(size)) != 0:
         return None
 
+    relaxed = []
     while adapter:
         info = adapter.contents
         if info.Type in (6, 71) and info.Index:
@@ -280,11 +286,14 @@ def _windows_auto_interface_fallback(iphlpapi):
                 and not ip.startswith(("198.18.", "198.19."))
                 and gateway
                 and gateway != "0.0.0.0"
-                and _windows_is_physical(int(info.Index), iphlpapi)
             ):
-                return int(info.Index)
+                index = int(info.Index)
+                if _windows_if_ok(index, iphlpapi):
+                    return index
+                if _windows_if_ok(index, iphlpapi, allow_virtual=True):
+                    relaxed.append(index)
         adapter = info.Next
-    return None
+    return relaxed[0] if relaxed else None
 
 
 def _windows_auto_interface_impl():
