@@ -8,7 +8,7 @@
 - 探测行延迟配色：`<100ms` 绿，`100-399ms` 黄，`>=400ms` 红
 - `successful` 数值绿色，`unsuccessful` 数值红色
 - `rtt min/avg/max` 标签白色，三个值分别按各自延迟着色
-- Windows 默认自动选择物理网卡，绕过 Clash/mihomo TUN（`--interface` 可覆盖，`--no-interface` 可关闭）
+- 三端默认自动选择物理网卡（best-effort），绕过 Clash/mihomo TUN；`--interface` 可覆盖，`--no-interface` 可关闭
 - 检测到 `198.18.x`（mihomo fake-ip）会直接报错，不输出假结果
 
 ## 安装
@@ -46,7 +46,7 @@ tcping --no-interface 1.1.1.1 443 -c 4
 | `-6/--ipv6` | 只解析 IPv6 |
 | `-j/--json` | JSON 输出 |
 | `--dns A,B` | 自定义 DNS |
-| `-I/--interface VALUE` | 绑定网卡；Windows 默认 auto，其它平台默认 none；`none` 或 `--no-interface` 关闭 |
+| `-I/--interface VALUE` | 绑定网卡；默认 auto（best-effort），可填 none 或 ifIndex；`--no-interface` 等价 none |
 | `--no-interface` | 等价于 `--interface none` |
 | `--color auto\|always\|never` | 颜色模式（默认 auto） |
 | `--no-color` | 关闭颜色 |
@@ -55,35 +55,40 @@ tcping --no-interface 1.1.1.1 443 -c 4
 
 颜色默认只在 TTY 下开启；管道、`-j`、`NO_COLOR=1`、`TERM=dumb` 自动关闭。
 
-## Windows：绕过 Clash/mihomo TUN
+## 绕过 Clash/mihomo TUN
 
 TUN 是按路由接管所有进程的，`tcping` 换 DNS 服务器（`--dns`）不会改变
 数据包从哪张网卡出去，所以探测仍然会被 mihomo 在本机接住，RTT 会稳定在
 `0.5ms` 左右。
 
-Windows 上默认自动选物理网卡：从 `Get-NetAdapter -Physical` 里状态为 Up
-的网卡中，按 `Get-NetRoute 0.0.0.0/0` 的默认路由和 RouteMetric 选一条，
-然后用 `IP_UNICAST_IF`/`IPV6_UNICAST_IF` 把 DNS 查询和 TCP 探测都绑过去。
+tcping 默认在三端都尝试选择物理默认网卡，并把 DNS 和 TCP socket 绑过去：
+
+- **Windows**：IP Helper API（`GetIpForwardTable` + `GetIfEntry`）找物理
+  网卡，`IP_UNICAST_IF`/`IPV6_UNICAST_IF` 绑定；不需要 PowerShell 或管理员。
+- **Linux**：`/proc/net/route` + `SO_BINDTODEVICE`；需要 CAP_NET_RAW，
+  普通用户会自动回退。
+- **macOS**：`netstat -rn` + `IP_BOUND_IF`/`IPV6_BOUND_IF`；权限不足时回退。
+
 直接跑即可：
 
 ```powershell
 tcping github.com 443 -c 4
 ```
 
-- 不需要管理员权限，不需要改路由表。
-- 只影响 tcping 自己，TUN 仍然对其他程序生效。
-- 对任意目标都通用，不需要按域名/IP 单独配置。
-- 如果公司网络本身不允许直连，结果会是超时；那才是真实的直连结果。
-
-自动选错了（多网卡/VPN）或想临时不绕过 TUN：
+自动选择是 best-effort：默认 auto 失败会静默回退到系统路由（可能经过 TUN）。
+想确认失败原因或手动指定：
 
 ```powershell
-# 手动指定 ifIndex（Get-NetAdapter 的 ifIndex）
-tcping --interface 12 github.com 443 -c 4
-
-# 关闭绑定，按系统路由走（会经过 TUN）
-tcping --no-interface github.com 443 -c 4
+tcping --interface auto github.com 443 -c 4   # 显式 auto，失败会报错
+tcping --interface 12 github.com 443 -c 4     # 手动 ifIndex
+tcping --no-interface github.com 443 -c 4     # 关闭绑定
 ```
+
+- 不需要管理员权限，不需要改路由表。
+- 只影响 tcping 自己，TUN 仍然对其他程序生效。
+- 回环目标（`127.0.0.1`/`::1`）自动跳过绑卡；私有网段仍会绑物理网卡，
+  如果目标在 VPN 内，用 `--no-interface` 或手动指定 VPN 的 ifIndex。
+- 如果公司网络本身不允许直连，结果会是超时；那才是真实的直连结果。
 
 `tcping.exe` 这类已打包的 exe 需要重新打包，或者直接用 Python 跑：
 
@@ -95,19 +100,17 @@ pip install pyinstaller
 pyinstaller --onefile --name tcping tcping.py
 ```
 
+CI 的 Windows job 也会构建并上传 `tcping-windows` artifact，可在
+GitHub Actions 的运行页直接下载，不用本地装 Python。
+
 说明：
 
-- 自动检测用 PowerShell 的 `Get-NetAdapter`/`Get-NetRoute`；公司策略禁用
-  PowerShell 时会回退到系统路由并打警告，用 `--interface` 手动指定即可。
-- 回环目标（`127.0.0.1`/`::1`）会自动跳过绑卡；私有网段仍会绑物理网卡，
-  如果目标在 VPN 内，用 `--no-interface` 或手动指定 VPN 的 ifIndex。
 - `--interface` 只解决 TUN 接管，不解决 DNS 污染。公司内网应使用公司 DNS
   或直接传真实 IP；被污染时 `--dns` 仍可能返回错误地址。
 - 如果 Clash 开了「严格路由」，Windows 的 WFP 可能拦掉非 TUN 网卡的 53
   端口，导致 DNS 直连失败；此时关掉严格路由，或改用真实 IP 测 TCP。
-- Linux 默认不自动绑定；`--interface auto` 会从 `/proc/net/route` 选
-  默认路由的物理网卡，使用 `SO_BINDTODEVICE`，需要 root 或
-  `CAP_NET_RAW`。网关上的 UID wrapper 不需要这个参数。
+- Linux 的 `SO_BINDTODEVICE` 和 macOS 的 `IP_BOUND_IF` 在权限不足时会
+  失败；默认 auto 静默回退，显式 `--interface auto` 会报错。
 
 ## 统计输出
 

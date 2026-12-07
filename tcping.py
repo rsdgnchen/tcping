@@ -6,13 +6,14 @@ On the gateway host the Nix wrapper runs it as the `nettest` UID so traffic
 bypasses mihomo tun/fake-ip; on a PC/Pi it can be installed directly and runs
 as the current user.
 
-On Windows, the physical NIC is auto-detected by default and both the DNS UDP
-socket and the TCP probe socket are bound to it (IP_UNICAST_IF), so tcping
-bypasses Clash/mihomo TUN without changing the system route table or disabling
-TUN for other applications. Use --interface IFINDEX to override the detected
-NIC, or --no-interface to disable binding.
+On every platform the physical egress interface is auto-detected on a
+best-effort basis and both the DNS UDP socket and the TCP probe socket are
+bound to it, so tcping bypasses Clash/mihomo TUN without changing the system
+route table or disabling TUN for other applications. Use --interface IFINDEX
+to override the detected NIC, or --no-interface to disable binding.
 """
 
+import ctypes
 import ipaddress
 import json
 import os
@@ -24,14 +25,15 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
-# Windows: IP_UNICAST_IF / IPV6_UNICAST_IF are both 31, value in network byte order.
-# Linux: there is no stdlib constant; SO_BINDTODEVICE is used instead.
-IP_UNICAST_IF = getattr(socket, "IP_UNICAST_IF", 31 if IS_WINDOWS else 50)
-IPV6_UNICAST_IF = getattr(socket, "IPV6_UNICAST_IF", 31 if IS_WINDOWS else 50)
+IS_LINUX = sys.platform.startswith("linux")
+IS_MACOS = sys.platform == "darwin"
+# Windows socket option numbers; the value is the interface index in network byte order.
+WIN_IP_UNICAST_IF = 31
+WIN_IPV6_UNICAST_IF = 31
 SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)
 
 USE_COLOR = False
@@ -82,7 +84,7 @@ def interface_index(value):
         return socket.if_nametoindex(value)
     except (OSError, AttributeError) as exc:
         raise ValueError(
-            "无法解析网卡 %r: %s（Windows 请用 Get-NetAdapter 的 ifIndex）"
+            "无法解析网卡 %r: %s（Windows 用 ifIndex，Linux/macOS 用接口名）"
             % (value, exc)
         )
 
@@ -92,37 +94,129 @@ VIRTUAL_IFACE_PREFIXES = (
     "docker", "br-", "veth", "virbr", "vmnet", "tailscale", "zt",
 )
 
+# macOS socket options.
+MAC_IP_BOUND_IF = 25
+MAC_IPV6_BOUND_IF = 125
+
+
+class _MIB_IPFORWARDROW(ctypes.Structure):
+    _fields_ = [
+        ("dwForwardDest", ctypes.c_ulong),
+        ("dwForwardMask", ctypes.c_ulong),
+        ("dwForwardPolicy", ctypes.c_ulong),
+        ("dwForwardNextHop", ctypes.c_ulong),
+        ("dwForwardIfIndex", ctypes.c_ulong),
+        ("dwForwardType", ctypes.c_ulong),
+        ("dwForwardProto", ctypes.c_ulong),
+        ("dwForwardAge", ctypes.c_ulong),
+        ("dwForwardNextHopAS", ctypes.c_ulong),
+        ("dwForwardMetric1", ctypes.c_ulong),
+        ("dwForwardMetric2", ctypes.c_ulong),
+        ("dwForwardMetric3", ctypes.c_ulong),
+        ("dwForwardMetric4", ctypes.c_ulong),
+        ("dwForwardMetric5", ctypes.c_ulong),
+    ]
+
+
+class _MIB_IPFORWARDTABLE(ctypes.Structure):
+    _fields_ = [
+        ("dwNumEntries", ctypes.c_ulong),
+        ("table", _MIB_IPFORWARDROW * 1),
+    ]
+
+
+class _MIB_IFROW(ctypes.Structure):
+    _fields_ = [
+        ("wszName", ctypes.c_wchar * 256),
+        ("dwIndex", ctypes.c_ulong),
+        ("dwType", ctypes.c_ulong),
+        ("dwMtu", ctypes.c_ulong),
+        ("dwSpeed", ctypes.c_ulong),
+        ("dwPhysAddrLen", ctypes.c_ulong),
+        ("bPhysAddr", ctypes.c_ubyte * 8),
+        ("dwAdminStatus", ctypes.c_ulong),
+        ("dwOperStatus", ctypes.c_ulong),
+        ("dwLastChange", ctypes.c_ulong),
+        ("dwInOctets", ctypes.c_ulong),
+        ("dwInUcastPkts", ctypes.c_ulong),
+        ("dwInNUcastPkts", ctypes.c_ulong),
+        ("dwInDiscards", ctypes.c_ulong),
+        ("dwInErrors", ctypes.c_ulong),
+        ("dwInUnknownProtos", ctypes.c_ulong),
+        ("dwOutOctets", ctypes.c_ulong),
+        ("dwOutUcastPkts", ctypes.c_ulong),
+        ("dwOutNUcastPkts", ctypes.c_ulong),
+        ("dwOutDiscards", ctypes.c_ulong),
+        ("dwOutErrors", ctypes.c_ulong),
+        ("dwOutQLen", ctypes.c_ulong),
+        ("dwDescrLen", ctypes.c_ulong),
+        ("bDescr", ctypes.c_ubyte * 256),
+    ]
+
+
+def _windows_is_physical(index, iphlpapi):
+    row = _MIB_IFROW()
+    row.dwIndex = index
+    if iphlpapi.GetIfEntry(ctypes.byref(row)) != 0:
+        return False
+    if row.dwOperStatus != 1 or row.dwType not in (6, 71):
+        return False
+    length = min(int(row.dwDescrLen), 256)
+    desc = bytes(row.bDescr[:length]).decode("ascii", "ignore").lower()
+    return not any(
+        word in desc
+        for word in (
+            "wintun", "mihomo", "clash", "tun", "tap", "vpn",
+            "wireguard", "openvpn", "meta", "sing-box",
+            "hyper-v", "vmware", "virtualbox",
+        )
+    )
+
+
+def _windows_auto_interface_impl():
+    """用 IP Helper API 找默认路由的物理网卡；失败返回 None。"""
+    try:
+        iphlpapi = ctypes.windll.iphlpapi
+    except AttributeError:
+        return None
+    iphlpapi.GetIfEntry.argtypes = [ctypes.POINTER(_MIB_IFROW)]
+    iphlpapi.GetIfEntry.restype = ctypes.c_ulong
+    iphlpapi.GetIpForwardTable.argtypes = [
+        ctypes.POINTER(_MIB_IPFORWARDTABLE),
+        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.c_int,
+    ]
+    iphlpapi.GetIpForwardTable.restype = ctypes.c_ulong
+
+    size = ctypes.c_ulong(0)
+    if iphlpapi.GetIpForwardTable(None, ctypes.byref(size), 1) != 122:
+        return None
+    buf = ctypes.create_string_buffer(size.value)
+    table = ctypes.cast(buf, ctypes.POINTER(_MIB_IPFORWARDTABLE))
+    if iphlpapi.GetIpForwardTable(table, ctypes.byref(size), 1) != 0:
+        return None
+
+    rows = ctypes.cast(
+        ctypes.addressof(table.contents) + ctypes.sizeof(ctypes.c_ulong),
+        ctypes.POINTER(_MIB_IPFORWARDROW),
+    )
+    candidates = []
+    for i in range(int(table.contents.dwNumEntries)):
+        row = rows[i]
+        if row.dwForwardDest == 0 and row.dwForwardMask == 0 and row.dwForwardIfIndex:
+            candidates.append((int(row.dwForwardMetric1), int(row.dwForwardIfIndex)))
+    for _metric, index in sorted(candidates):
+        if _windows_is_physical(index, iphlpapi):
+            return index
+    return None
+
 
 def _windows_auto_interface():
-    """用 PowerShell 找有默认路由的物理网卡；失败返回 None。"""
-    script = (
-        "$phys = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | "
-        "Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty ifIndex); "
-        "if (-not $phys) { $phys = @(Get-NetAdapter -ErrorAction SilentlyContinue | "
-        "Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty ifIndex) }; "
-        "$route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
-        "Where-Object { $phys -contains $_.InterfaceIndex -and "
-        "$_.InterfaceAlias -notmatch 'Mihomo|Clash|TUN|wintun|Meta|sing-box' } | "
-        "Sort-Object RouteMetric | Select-Object -First 1; "
-        "if ($route) { $route.InterfaceIndex }"
-    )
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    for exe in ("powershell.exe", "pwsh.exe"):
-        try:
-            proc = subprocess.run(
-                [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-                capture_output=True, text=True, errors="replace", timeout=5,
-                creationflags=flags,
-            )
-        except (OSError, subprocess.SubprocessError):
-            continue
-        for line in reversed(proc.stdout.splitlines()):
-            line = line.strip()
-            if line.isdigit():
-                index = int(line)
-                if index > 0:
-                    return index
-    return None
+    try:
+        return _windows_auto_interface_impl()
+    except Exception:
+        # 平台探测是 best-effort，任何 ctypes/API 差异都不应影响主流程。
+        return None
 
 
 def _linux_auto_interface():
@@ -156,30 +250,44 @@ def _linux_auto_interface():
     return None
 
 
+def _macos_auto_interface():
+    """从 netstat 默认路由里找物理网卡；失败返回 None。"""
+    for exe in ("/usr/sbin/netstat", "netstat"):
+        try:
+            proc = subprocess.run(
+                [exe, "-rn", "-f", "inet"],
+                capture_output=True, text=True, errors="replace", timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if len(parts) < 4 or parts[0] != "default":
+                continue
+            iface = parts[3]
+            if iface.startswith(VIRTUAL_IFACE_PREFIXES):
+                continue
+            try:
+                return socket.if_nametoindex(iface)
+            except OSError:
+                continue
+    return None
+
+
 def auto_interface():
     if IS_WINDOWS:
         return _windows_auto_interface()
-    if sys.platform.startswith("linux"):
+    if IS_LINUX:
         return _linux_auto_interface()
+    if IS_MACOS:
+        return _macos_auto_interface()
     return None
 
 
 def resolve_interface(value):
-    """None=平台默认；auto=自动；none/off=不绑定；其他=索引/名字。"""
+    """None=自动（best-effort）；auto=自动（失败报错）；none/off=不绑定。"""
     if value is None:
-        if IS_WINDOWS:
-            index = auto_interface()
-            if index is None:
-                print(
-                    "警告: 未能自动选择物理网卡，将按系统路由探测（可能经过 TUN）。",
-                    file=sys.stderr,
-                )
-                print(
-                    "可用 --interface IFINDEX 手动指定，或 --no-interface 关闭绑定。",
-                    file=sys.stderr,
-                )
-            return index
-        return None
+        return auto_interface()
     if value in ("none", "off"):
         return None
     if value == "auto":
@@ -190,6 +298,14 @@ def resolve_interface(value):
     return interface_index(value)
 
 
+def validate_interface(index):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        bind_interface(sock, index)
+    finally:
+        sock.close()
+
+
 def bind_interface(sock, index):
     """让 socket 从指定网卡发出，绕过 TUN 的默认路由。"""
     if index is None:
@@ -198,14 +314,21 @@ def bind_interface(sock, index):
         # 网络字节序（大端）；IPv4/IPv6 都是接口索引。
         value = struct.pack("!I", index)
         if sock.family == socket.AF_INET6:
-            sock.setsockopt(socket.IPPROTO_IPV6, IPV6_UNICAST_IF, value)
+            sock.setsockopt(socket.IPPROTO_IPV6, WIN_IPV6_UNICAST_IF, value)
         else:
-            sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, value)
+            sock.setsockopt(socket.IPPROTO_IP, WIN_IP_UNICAST_IF, value)
         return
-    if sys.platform.startswith("linux"):
-        # 需要 root 或 CAP_NET_RAW；普通用户失败时会给出明确错误。
+    if IS_LINUX:
+        # 需要 root 或 CAP_NET_RAW；普通用户失败后由 default auto 回退。
         name = socket.if_indextoname(index)
         sock.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, name.encode())
+        return
+    if IS_MACOS:
+        value = struct.pack("I", index)
+        if sock.family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, MAC_IPV6_BOUND_IF, value)
+        else:
+            sock.setsockopt(socket.IPPROTO_IP, MAC_IP_BOUND_IF, value)
         return
     raise OSError("当前平台不支持 --interface")
 
@@ -222,8 +345,8 @@ def usage():
   -6, --ipv6          只解析 IPv6
   -j, --json          JSON 输出
   --dns SERVERS       DNS 服务器，逗号分隔（默认 223.5.5.5,119.29.29.29）
-  -I, --interface IFINDEX|auto|none
-                      绑定网卡（Windows 默认 auto，其它平台默认 none）
+  -I, --interface VALUE
+                      绑定网卡：auto（默认）/ none / ifIndex
   --no-interface      等价于 --interface none
   --color MODE        颜色：auto（默认）/ always / never
   --no-color          等价于 --color never
@@ -485,14 +608,14 @@ def main(argv=None):
 
     if ifindex is not None:
         try:
-            check_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            try:
-                bind_interface(check_sock, ifindex)
-            finally:
-                check_sock.close()
+            validate_interface(ifindex)
         except OSError as exc:
-            print("无法绑定网卡 %d: %s" % (ifindex, exc), file=sys.stderr)
-            return 2
+            if interface is None:
+                # 默认 auto 是 best-effort：没权限/不支持就按系统路由走。
+                ifindex = None
+            else:
+                print("无法绑定网卡 %d: %s" % (ifindex, exc), file=sys.stderr)
+                return 2
 
     global USE_COLOR
     if json_out or color_mode == "never":
@@ -532,7 +655,7 @@ def main(argv=None):
     if fake_net is not None and ipaddress.ip_address(ip) in fake_net:
         print("解析到 fake-ip %s；本机 DNS 被 mihomo 接管。" % ip, file=sys.stderr)
         print(
-            "请改用真实 IP、加 --interface 绑物理网卡，或在代理网关机器上运行 tcping。",
+            "请改用真实 IP、用 --interface auto/IFINDEX 绑物理网卡，或在代理网关机器上运行 tcping。",
             file=sys.stderr,
         )
         return 1
