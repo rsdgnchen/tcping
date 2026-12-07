@@ -72,13 +72,13 @@ TUN 按路由接管所有进程；`--dns` 只换 DNS 服务器，不换出口，
 tcping -L
 ```
 
-`-L` 直接调用系统命令：
+`-L` 直接调用系统命令，只输出精简信息，不会 dump 整张路由表：
 
-- **Windows**：`Get-NetAdapter` + `Get-NetIPConfiguration`；PowerShell 不可用时
-  回退 `route print -4` / `ipconfig`。
-- **Linux**：`ip -br addr` + `ip route show default`；`ip` 不存在时回退
-  `ifconfig -a` / `route -n`。
-- **macOS**：`ifconfig` + `route -n get default`。
+- **Windows**：`Get-NetAdapter` + `Get-NetIPConfiguration`，输出一张
+  `Name / ifIndex / Status / IPv4 / Gateway` 表；PowerShell 不可用时只提示
+  手动命令。
+- **Linux**：`ip -br addr` + `ip route show default`。
+- **macOS**：`ifconfig -l` + `route -n get default`。
 
 选**有局域网 IP + 默认网关**的物理网卡，排除 `Mihomo`、`Wintun`、`WSL`、`VPN`。
 

@@ -22,7 +22,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.7.0"
+VERSION = "1.7.1"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
@@ -105,10 +105,12 @@ MAC_IPV6_BOUND_IF = 125
 
 
 def _run_command(command):
+    """直接运行系统命令；只要进程能启动就算成功（返回码不作数）。"""
     try:
-        return subprocess.run(command, timeout=10).returncode == 0
+        subprocess.run(command, timeout=10)
     except (OSError, subprocess.SubprocessError):
         return False
+    return True
 
 
 def list_interfaces():
@@ -119,26 +121,26 @@ def list_interfaces():
     print(flush=True)
     if IS_WINDOWS:
         script = (
-            "Get-NetAdapter | Select-Object Name,InterfaceDescription,ifIndex,Status | Format-Table -AutoSize; "
-            "Get-NetIPConfiguration | Select-Object InterfaceAlias,InterfaceIndex,"
-            "@{n='Gateway';e={$_.IPv4DefaultGateway.NextHop}} | Format-Table -AutoSize"
+            "Get-NetAdapter | Sort-Object ifIndex | ForEach-Object { "
+            "$c = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue; "
+            "[PSCustomObject]@{"
+            "Name=$_.Name; ifIndex=$_.ifIndex; Status=$_.Status; "
+            "IPv4=($c.IPv4Address.IPAddress -join ','); "
+            "Gateway=$c.IPv4DefaultGateway.NextHop"
+            "} } | Format-Table -AutoSize"
         )
-        ok = _run_command([
+        if not _run_command([
             "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script,
-        ])
-        if not ok:
-            print("# PowerShell 不可用，改用 route/ipconfig：")
-            _run_command(["route", "print", "-4"])
-            _run_command(["ipconfig"])
+        ]):
+            print("# PowerShell 不可用；请手动运行：")
+            print("Get-NetAdapter | Select-Object Name, ifIndex, Status")
+            print("Get-NetIPConfiguration | Select-Object InterfaceAlias, InterfaceIndex, IPv4DefaultGateway")
     elif IS_LINUX:
-        ok = _run_command(["ip", "-br", "addr"])
-        ok = _run_command(["ip", "route", "show", "default"]) and ok
-        if not ok:
-            print("# ip 命令不可用，改用 ifconfig/route：")
-            _run_command(["ifconfig", "-a"])
-            _run_command(["route", "-n"])
+        if not _run_command(["ip", "-br", "addr"]):
+            print("# ip 不可用；请手动运行：ifconfig -a")
+        _run_command(["ip", "route", "show", "default"])
     elif IS_MACOS:
-        _run_command(["ifconfig"])
+        _run_command(["ifconfig", "-l"])
         _run_command(["route", "-n", "get", "default"])
     else:
         print("当前平台不支持 -L，请用系统命令查看网卡。")

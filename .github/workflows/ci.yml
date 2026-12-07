@@ -128,8 +128,10 @@ jobs:
 
       - name: List interfaces
         run: |
-          python tcping.py -L
+          $out = python tcping.py -L 2>&1 | Out-String
+          Write-Output $out
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ($out -notmatch "ifIndex") { exit 1 }
           exit 0
 
       - name: Default probe
@@ -173,7 +175,9 @@ jobs:
 
       - name: List interfaces
         run: |
-          python tcping.py -L
+          out=$(python tcping.py -L)
+          echo "$out"
+          echo "$out" | grep -q "interface:"
 
       - name: Default probe
         run: |
