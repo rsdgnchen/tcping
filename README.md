@@ -64,7 +64,9 @@ TUN 是按路由接管所有进程的，`tcping` 换 DNS 服务器（`--dns`）�
 tcping 默认在三端都尝试选择物理默认网卡，并把 DNS 和 TCP socket 绑过去：
 
 - **Windows**：IP Helper API（`GetIpForwardTable` + `GetIfEntry`）找物理
-  网卡，`IP_UNICAST_IF`/`IPV6_UNICAST_IF` 绑定；不需要 PowerShell 或管理员。
+  网卡，`IP_UNICAST_IF`/`IPV6_UNICAST_IF` 绑定；如果 TUN 覆盖了物理默认
+  路由，会回退到 `GetAdaptersInfo` 找“有 IPv4 地址且有网关”的物理适配器。
+  不需要 PowerShell 或管理员。
 - **Linux**：`/proc/net/route` + `SO_BINDTODEVICE`；需要 CAP_NET_RAW，
   普通用户会自动回退。
 - **macOS**：`netstat -rn` + `IP_BOUND_IF`/`IPV6_BOUND_IF`；权限不足时回退。

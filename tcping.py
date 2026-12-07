@@ -25,7 +25,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.6.0"
+VERSION = "1.6.1"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
@@ -112,29 +112,35 @@ VIRTUAL_IFACE_PREFIXES = (
 MAC_IP_BOUND_IF = 25
 MAC_IPV6_BOUND_IF = 125
 
+WINDOWS_VIRTUAL_WORDS = (
+    "wintun", "mihomo", "clash", "tun", "tap", "vpn",
+    "wireguard", "openvpn", "meta", "sing-box",
+    "hyper-v", "vmware", "virtualbox",
+)
+
 
 class _MIB_IPFORWARDROW(ctypes.Structure):
     _fields_ = [
-        ("dwForwardDest", ctypes.c_ulong),
-        ("dwForwardMask", ctypes.c_ulong),
-        ("dwForwardPolicy", ctypes.c_ulong),
-        ("dwForwardNextHop", ctypes.c_ulong),
-        ("dwForwardIfIndex", ctypes.c_ulong),
-        ("dwForwardType", ctypes.c_ulong),
-        ("dwForwardProto", ctypes.c_ulong),
-        ("dwForwardAge", ctypes.c_ulong),
-        ("dwForwardNextHopAS", ctypes.c_ulong),
-        ("dwForwardMetric1", ctypes.c_ulong),
-        ("dwForwardMetric2", ctypes.c_ulong),
-        ("dwForwardMetric3", ctypes.c_ulong),
-        ("dwForwardMetric4", ctypes.c_ulong),
-        ("dwForwardMetric5", ctypes.c_ulong),
+        ("dwForwardDest", ctypes.c_uint32),
+        ("dwForwardMask", ctypes.c_uint32),
+        ("dwForwardPolicy", ctypes.c_uint32),
+        ("dwForwardNextHop", ctypes.c_uint32),
+        ("dwForwardIfIndex", ctypes.c_uint32),
+        ("dwForwardType", ctypes.c_uint32),
+        ("dwForwardProto", ctypes.c_uint32),
+        ("dwForwardAge", ctypes.c_uint32),
+        ("dwForwardNextHopAS", ctypes.c_uint32),
+        ("dwForwardMetric1", ctypes.c_uint32),
+        ("dwForwardMetric2", ctypes.c_uint32),
+        ("dwForwardMetric3", ctypes.c_uint32),
+        ("dwForwardMetric4", ctypes.c_uint32),
+        ("dwForwardMetric5", ctypes.c_uint32),
     ]
 
 
 class _MIB_IPFORWARDTABLE(ctypes.Structure):
     _fields_ = [
-        ("dwNumEntries", ctypes.c_ulong),
+        ("dwNumEntries", ctypes.c_uint32),
         ("table", _MIB_IPFORWARDROW * 1),
     ]
 
@@ -142,30 +148,62 @@ class _MIB_IPFORWARDTABLE(ctypes.Structure):
 class _MIB_IFROW(ctypes.Structure):
     _fields_ = [
         ("wszName", ctypes.c_wchar * 256),
-        ("dwIndex", ctypes.c_ulong),
-        ("dwType", ctypes.c_ulong),
-        ("dwMtu", ctypes.c_ulong),
-        ("dwSpeed", ctypes.c_ulong),
-        ("dwPhysAddrLen", ctypes.c_ulong),
+        ("dwIndex", ctypes.c_uint32),
+        ("dwType", ctypes.c_uint32),
+        ("dwMtu", ctypes.c_uint32),
+        ("dwSpeed", ctypes.c_uint32),
+        ("dwPhysAddrLen", ctypes.c_uint32),
         ("bPhysAddr", ctypes.c_ubyte * 8),
-        ("dwAdminStatus", ctypes.c_ulong),
-        ("dwOperStatus", ctypes.c_ulong),
-        ("dwLastChange", ctypes.c_ulong),
-        ("dwInOctets", ctypes.c_ulong),
-        ("dwInUcastPkts", ctypes.c_ulong),
-        ("dwInNUcastPkts", ctypes.c_ulong),
-        ("dwInDiscards", ctypes.c_ulong),
-        ("dwInErrors", ctypes.c_ulong),
-        ("dwInUnknownProtos", ctypes.c_ulong),
-        ("dwOutOctets", ctypes.c_ulong),
-        ("dwOutUcastPkts", ctypes.c_ulong),
-        ("dwOutNUcastPkts", ctypes.c_ulong),
-        ("dwOutDiscards", ctypes.c_ulong),
-        ("dwOutErrors", ctypes.c_ulong),
-        ("dwOutQLen", ctypes.c_ulong),
-        ("dwDescrLen", ctypes.c_ulong),
+        ("dwAdminStatus", ctypes.c_uint32),
+        ("dwOperStatus", ctypes.c_uint32),
+        ("dwLastChange", ctypes.c_uint32),
+        ("dwInOctets", ctypes.c_uint32),
+        ("dwInUcastPkts", ctypes.c_uint32),
+        ("dwInNUcastPkts", ctypes.c_uint32),
+        ("dwInDiscards", ctypes.c_uint32),
+        ("dwInErrors", ctypes.c_uint32),
+        ("dwInUnknownProtos", ctypes.c_uint32),
+        ("dwOutOctets", ctypes.c_uint32),
+        ("dwOutUcastPkts", ctypes.c_uint32),
+        ("dwOutNUcastPkts", ctypes.c_uint32),
+        ("dwOutDiscards", ctypes.c_uint32),
+        ("dwOutErrors", ctypes.c_uint32),
+        ("dwOutQLen", ctypes.c_uint32),
+        ("dwDescrLen", ctypes.c_uint32),
         ("bDescr", ctypes.c_ubyte * 256),
     ]
+
+
+class _IP_ADDR_STRING(ctypes.Structure):
+    pass
+
+
+_IP_ADDR_STRING._fields_ = [
+    ("Next", ctypes.POINTER(_IP_ADDR_STRING)),
+    ("IpAddress", ctypes.c_char * 16),
+    ("IpMask", ctypes.c_char * 16),
+    ("Context", ctypes.c_uint32),
+]
+
+
+class _IP_ADAPTER_INFO(ctypes.Structure):
+    pass
+
+
+_IP_ADAPTER_INFO._fields_ = [
+    ("Next", ctypes.POINTER(_IP_ADAPTER_INFO)),
+    ("ComboIndex", ctypes.c_uint32),
+    ("AdapterName", ctypes.c_char * 260),
+    ("Description", ctypes.c_char * 132),
+    ("AddressLength", ctypes.c_uint),
+    ("Address", ctypes.c_ubyte * 8),
+    ("Index", ctypes.c_uint32),
+    ("Type", ctypes.c_uint),
+    ("DhcpEnabled", ctypes.c_uint),
+    ("CurrentIpAddress", ctypes.POINTER(_IP_ADDR_STRING)),
+    ("IpAddressList", _IP_ADDR_STRING),
+    ("GatewayList", _IP_ADDR_STRING),
+]
 
 
 def _windows_is_physical(index, iphlpapi):
@@ -177,32 +215,20 @@ def _windows_is_physical(index, iphlpapi):
         return False
     length = min(int(row.dwDescrLen), 256)
     desc = bytes(row.bDescr[:length]).decode("ascii", "ignore").lower()
-    return not any(
-        word in desc
-        for word in (
-            "wintun", "mihomo", "clash", "tun", "tap", "vpn",
-            "wireguard", "openvpn", "meta", "sing-box",
-            "hyper-v", "vmware", "virtualbox",
-        )
-    )
+    return not any(word in desc for word in WINDOWS_VIRTUAL_WORDS)
 
 
-def _windows_auto_interface_impl():
-    """用 IP Helper API 找默认路由的物理网卡；失败返回 None。"""
-    try:
-        iphlpapi = ctypes.windll.iphlpapi
-    except AttributeError:
-        return None
+def _windows_auto_interface_from_routes(iphlpapi):
     iphlpapi.GetIfEntry.argtypes = [ctypes.POINTER(_MIB_IFROW)]
-    iphlpapi.GetIfEntry.restype = ctypes.c_ulong
+    iphlpapi.GetIfEntry.restype = ctypes.c_uint32
     iphlpapi.GetIpForwardTable.argtypes = [
         ctypes.POINTER(_MIB_IPFORWARDTABLE),
-        ctypes.POINTER(ctypes.c_ulong),
+        ctypes.POINTER(ctypes.c_uint32),
         ctypes.c_int,
     ]
-    iphlpapi.GetIpForwardTable.restype = ctypes.c_ulong
+    iphlpapi.GetIpForwardTable.restype = ctypes.c_uint32
 
-    size = ctypes.c_ulong(0)
+    size = ctypes.c_uint32(0)
     if iphlpapi.GetIpForwardTable(None, ctypes.byref(size), 1) != 122:
         return None
     buf = ctypes.create_string_buffer(size.value)
@@ -211,7 +237,7 @@ def _windows_auto_interface_impl():
         return None
 
     rows = ctypes.cast(
-        ctypes.addressof(table.contents) + ctypes.sizeof(ctypes.c_ulong),
+        ctypes.addressof(table.contents) + ctypes.sizeof(ctypes.c_uint32),
         ctypes.POINTER(_MIB_IPFORWARDROW),
     )
     candidates = []
@@ -223,6 +249,56 @@ def _windows_auto_interface_impl():
         if _windows_is_physical(index, iphlpapi):
             return index
     return None
+
+
+def _windows_auto_interface_fallback(iphlpapi):
+    """路由表没有物理默认路由时，找有 IPv4 地址且有网关的物理适配器。"""
+    iphlpapi.GetAdaptersInfo.argtypes = [
+        ctypes.POINTER(_IP_ADAPTER_INFO),
+        ctypes.POINTER(ctypes.c_uint32),
+    ]
+    iphlpapi.GetAdaptersInfo.restype = ctypes.c_uint32
+    iphlpapi.GetIfEntry.argtypes = [ctypes.POINTER(_MIB_IFROW)]
+    iphlpapi.GetIfEntry.restype = ctypes.c_uint32
+
+    size = ctypes.c_uint32(0)
+    if iphlpapi.GetAdaptersInfo(None, ctypes.byref(size)) != 111:
+        return None
+    buf = ctypes.create_string_buffer(size.value)
+    adapter = ctypes.cast(buf, ctypes.POINTER(_IP_ADAPTER_INFO))
+    if iphlpapi.GetAdaptersInfo(adapter, ctypes.byref(size)) != 0:
+        return None
+
+    while adapter:
+        info = adapter.contents
+        if info.Type in (6, 71) and info.Index:
+            ip = bytes(info.IpAddressList.IpAddress).split(b"\0", 1)[0].decode("ascii", "ignore")
+            gateway = bytes(info.GatewayList.IpAddress).split(b"\0", 1)[0].decode("ascii", "ignore")
+            if (
+                ip
+                and ip != "0.0.0.0"
+                and not ip.startswith(("198.18.", "198.19."))
+                and gateway
+                and gateway != "0.0.0.0"
+                and _windows_is_physical(int(info.Index), iphlpapi)
+            ):
+                return int(info.Index)
+        adapter = info.Next
+    return None
+
+
+def _windows_auto_interface_impl():
+    try:
+        iphlpapi = ctypes.windll.iphlpapi
+    except AttributeError:
+        return None
+    try:
+        index = _windows_auto_interface_from_routes(iphlpapi)
+    except Exception:
+        index = None
+    if index is not None:
+        return index
+    return _windows_auto_interface_fallback(iphlpapi)
 
 
 def _windows_auto_interface():
