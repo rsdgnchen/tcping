@@ -22,7 +22,7 @@ RTT，而不是代理栈或本机回环的假延迟。
 
 | 场景 | 推荐做法 | 要指定网卡吗 |
 |---|---|---|
-| 软路由 / 局域网 | SSH 到网关，用 `tcping-direct` 从网关测 | 不用，网关的 UID/策略路由已处理 |
+| 软路由 / 局域网 | SSH 到网关，用 `tcping-direct`（网关 wrapper 的别名）从网关测 | 不用，网关的 UID/策略路由已处理 |
 | 本机启用 TUN 模式 | 把 socket 绑到本机物理网卡 | 要，每台机器配一次 |
 
 本机 TUN 的 bypass 在 Windows/macOS 上只能落到 socket 层（`IP_UNICAST_IF` /
@@ -53,6 +53,11 @@ tcping -v
 ```
 
 需要 Python 3.8+（CI 覆盖 3.12/3.13）。GitHub 是唯一来源，内网也直接使用上面的地址。
+
+> `tcping-direct` **不是本项目的安装目标**：它是 NixOS/网关包装给同一份直连 wrapper 的显式别名。
+> 上游只安装 `tcping`；网关上的 `tcping` 本身已经绕过 tun。需要 `tcping-direct` 时由网关的
+> NixOS 包装生成（见 [NixOS / 同步](#nixos--同步)）。非 NixOS 环境如果只想要这个名字，
+> `ln -s tcping tcping-direct` 即可，不需要单独安装。
 
 ### Windows
 
@@ -266,7 +271,7 @@ Windows 上 TUN、Hyper-V/WSL、VPN、Wi-Fi Direct 可能同时存在多个“�
 ## 远端网关（推荐软路由 / 局域网）
 
 如果客户端走代理网关，本地 DNS 可能被 fake-ip/透明代理影响；从网关的网络位置
-测试最稳。网关上通常有 UID wrapper（例如 `tcping-direct`），不需要再指定网卡。
+测试最稳。网关上通常有 UID wrapper（例如 `tcping-direct`；它是网关包装的别名，不是单独安装的版本），不需要再指定网卡。
 
 ### SSH Host
 
@@ -410,7 +415,9 @@ started_at, ended_at, duration_s
 
 ## NixOS / 同步
 
-在代理网关的 NixOS 配置中，脚本会被包成 UID 990 的 `tcping`；这个独立仓库
+在代理网关的 NixOS 配置中，脚本会被包成 UID 990 的 `tcping`，并额外提供
+`tcping-direct` 作为同一 wrapper 的显式别名；两者行为一致。`tcping-direct`
+不是本仓库的独立可安装产物；上游只安装 `tcping`。这个独立仓库
 同时给 PC / 树莓派等客户端 `curl` 安装用。
 
 NixOS 部署侧按 commit 固定引用本仓库的 `tcping.py`（`fetchurl` + sha256），
