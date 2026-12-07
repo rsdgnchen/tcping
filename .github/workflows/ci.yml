@@ -1,0 +1,87 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Syntax and CLI
+        run: |
+          python -m py_compile tcping.py
+          python tcping.py -v
+          python tcping.py -h > /dev/null
+
+      - name: Probe a local TCP listener (JSON)
+        run: |
+          python - <<'PY'
+          import json
+          import socket
+          import subprocess
+          import sys
+          import threading
+
+          server = socket.socket()
+          server.bind(("127.0.0.1", 0))
+          server.listen(1)
+          port = server.getsockname()[1]
+
+          def accept_once():
+              conn, _ = server.accept()
+              conn.close()
+              server.close()
+
+          threading.Thread(target=accept_once, daemon=True).start()
+          proc = subprocess.run(
+              [sys.executable, "tcping.py", "127.0.0.1", str(port),
+               "-c", "1", "-t", "2", "-j"],
+              capture_output=True, text=True, timeout=15,
+          )
+          print(proc.stdout)
+          print(proc.stderr, file=sys.stderr)
+          assert proc.returncode == 0, proc.returncode
+          data = json.loads(proc.stdout)
+          assert data["summary"]["sent"] == 1
+          assert data["summary"]["received"] == 1
+          assert data["probes"][0]["ok"] is True
+          PY
+
+      - name: Closed port exits 1
+        run: |
+          python - <<'PY'
+          import socket
+          import subprocess
+          import sys
+
+          probe = socket.socket()
+          probe.bind(("127.0.0.1", 0))
+          port = probe.getsockname()[1]
+          probe.close()
+
+          proc = subprocess.run(
+              [sys.executable, "tcping.py", "127.0.0.1", str(port),
+               "-c", "1", "-t", "1"],
+              capture_output=True, text=True, timeout=15,
+          )
+          print(proc.stdout)
+          assert proc.returncode == 1, proc.returncode
+          PY
+
+      - name: Bad arguments exit 2
+        run: |
+          python tcping.py 1.1.1.1 70000 || test $? -eq 2
