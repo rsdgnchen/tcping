@@ -10,9 +10,9 @@ RTT，而不是代理栈或本机回环的假延迟。
 
 1. **系统 DNS 不可信**：可能返回 `198.18.x` 的 fake-ip，或被污染成别的地址
    （比如 `github.com` 被解析到根本不是 GitHub 的 IP）。
-2. **Clash/mihomo TUN 接管 TCP**：所有进程的连接先被 TUN 接住，`tcping` 测到的
+2. **TUN 模式接管 TCP**：所有进程的连接先被 TUN 接住，`tcping` 测到的
    是本机代理栈的握手，RTT 稳定在 `0.5ms` 左右，不是目标网络的延迟。
-3. **`DIRECT` 规则不等于绕开 TUN**：mihomo 接住后再直连，仍然经过 TUN，
+3. **`DIRECT` 规则不等于绕开 TUN**：TUN 客户端接住后再直连，仍然经过 TUN，
    延迟和 fake-ip 问题还在。
 
 所以这个工具的目标很具体：**不经过代理，回答“从这台机器或网关到目标端口，
@@ -23,7 +23,7 @@ RTT，而不是代理栈或本机回环的假延迟。
 | 场景 | 推荐做法 | 要指定网卡吗 |
 |---|---|---|
 | 软路由 / 局域网 | SSH 到网关，用 `tcping-direct` 从网关测 | 不用，网关的 UID/策略路由已处理 |
-| 本机开了 Clash TUN | 把 socket 绑到本机物理网卡 | 要，每台机器配一次 |
+| 本机启用 TUN 模式 | 把 socket 绑到本机物理网卡 | 要，每台机器配一次 |
 
 本机 TUN 的 bypass 在 Windows/macOS 上只能落到 socket 层（`IP_UNICAST_IF` /
 `IP_BOUND_IF`），没有 Linux UID 那种系统级策略路由；所以本项目选择**半自动**：
@@ -57,11 +57,7 @@ tcping -v
 
 ### Windows
 
-两种方式：
-
-1. 从 GitHub Actions 的 Windows job 下载 `tcping-windows` artifact；
-2. 或在本机用 PyInstaller 打包，见下一节。
-
+在本机用 PyInstaller 打包（见下一节），或直接运行 `python tcping.py`。
 把 `tcping.exe` 放到 `PATH` 里的目录（例如 `D:\Tools`），然后：
 
 ```powershell
@@ -153,7 +149,7 @@ JSON 模式不受颜色影响。
 ## 本机 TUN：半自动指定网卡
 
 TUN 是按路由接管所有进程的；`--dns` 只换 DNS 服务器，不换出口，所以不指定
-网卡时探测会被 mihomo 在本机接住，RTT 稳定在 `0.5ms` 左右。
+网卡时探测会被 TUN 在本机接住，RTT 稳定在 `0.5ms` 左右。
 
 ### 1. 查网卡
 
@@ -264,7 +260,7 @@ ifconfig
 
 ### 为什么不做全自动
 
-Windows 上 Clash TUN、Hyper-V/WSL、VPN、Wi-Fi Direct 可能同时存在多个“有网关”
+Windows 上 TUN、Hyper-V/WSL、VPN、Wi-Fi Direct 可能同时存在多个“有网关”
 的适配器；Linux 上 `SO_BINDTODEVICE` 还受权限限制。自动选择只能是启发式，
 选错时测到的是代理/回环，反而更危险。显式指定一次，行为可预测。
 
