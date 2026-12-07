@@ -31,6 +31,11 @@ jobs:
         run: |
           PYTHONIOENCODING=cp1252 python tcping.py -h > /dev/null
 
+      - name: List interfaces
+        run: |
+          python tcping.py -L > /tmp/ifaces.txt
+          grep -q "lo" /tmp/ifaces.txt
+
       - name: Probe a local TCP listener (JSON)
         run: |
           python - <<'PY'
@@ -94,11 +99,17 @@ jobs:
         run: |
           python tcping.py -h | grep -q -- "--interface"
           python tcping.py -h | grep -q -- "--no-interface"
+          python tcping.py -h | grep -q -- "--list-interfaces"
+          port=$(python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()")
+          TCPING_INTERFACE=none python tcping.py 127.0.0.1 "$port" -c 1 -t 1 || test $? -eq 1
           set +e
           python tcping.py --interface 999999 127.0.0.1 1 -c 1
           code=$?
+          TCPING_INTERFACE=999999 python tcping.py 127.0.0.1 1 -c 1
+          code2=$?
           set -e
           test "$code" -eq 2
+          test "$code2" -eq 2
 
   windows:
     runs-on: windows-latest
@@ -115,11 +126,13 @@ jobs:
           python tcping.py -v
           python tcping.py -h > $null
 
-      - name: Auto interface backend
+      - name: List interfaces
         run: |
-          python -c "import tcping; print('auto_ifindex =', tcping.auto_interface())"
+          python tcping.py -L
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          exit 0
 
-      - name: Default auto does not crash
+      - name: Default probe
         run: |
           $port = python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()"
           python tcping.py 127.0.0.1 $port -c 1 -t 1
@@ -158,11 +171,13 @@ jobs:
           python tcping.py -v
           python tcping.py -h > /dev/null
 
-      - name: Auto interface backend
+      - name: List interfaces
         run: |
-          python -c "import tcping; print('auto_ifindex =', tcping.auto_interface())"
+          python tcping.py -L
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          exit 0
 
-      - name: Default auto does not crash
+      - name: Default probe
         run: |
           port=$(python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()")
           set +e
