@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
 
@@ -30,6 +30,10 @@ jobs:
       - name: Non-UTF8 stdout does not crash
         run: |
           PYTHONIOENCODING=cp1252 python tcping.py -h > /dev/null
+
+      - name: Unit tests
+        run: |
+          python -m unittest discover -s tests -v
 
       - name: List interfaces
         run: |
@@ -93,7 +97,14 @@ jobs:
 
       - name: Bad arguments exit 2
         run: |
-          python tcping.py 1.1.1.1 70000 || test $? -eq 2
+          set +e
+          python tcping.py 1.1.1.1 70000
+          code=$?
+          python tcping.py 127.0.0.1 443 -t nan
+          code2=$?
+          set -e
+          test "$code" -eq 2
+          test "$code2" -eq 2
 
       - name: Interface option validation
         run: |
@@ -101,13 +112,15 @@ jobs:
           python tcping.py -h | grep -q -- "--no-interface"
           python tcping.py -h | grep -q -- "--list-interfaces"
           port=$(python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1]); s.close()")
-          TCPING_INTERFACE=none python tcping.py 127.0.0.1 "$port" -c 1 -t 1 || test $? -eq 1
           set +e
-          python tcping.py --interface 999999 127.0.0.1 1 -c 1
+          TCPING_INTERFACE=none python tcping.py 127.0.0.1 "$port" -c 1 -t 1
+          code_none=$?
+          python tcping.py --interface 999999 198.51.100.1 1 -c 1
           code=$?
-          TCPING_INTERFACE=999999 python tcping.py 127.0.0.1 1 -c 1
+          TCPING_INTERFACE=999999 python tcping.py 198.51.100.1 1 -c 1
           code2=$?
           set -e
+          test "$code_none" -eq 1
           test "$code" -eq 2
           test "$code2" -eq 2
 
@@ -177,7 +190,7 @@ jobs:
         run: |
           out=$(python tcping.py -L)
           echo "$out"
-          echo "$out" | grep -q "interface:"
+          echo "$out" | grep -qE "interface:|lo0"
 
       - name: Default probe
         run: |

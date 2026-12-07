@@ -32,10 +32,11 @@ RTT，而不是代理栈或本机回环的假延迟。
 ## 特性
 
 - 自己构造 DNS A/AAAA 查询，直接问 `223.5.5.5` / `119.29.29.29`，支持 CNAME
+- 支持 IPv4/IPv6 DNS 服务器；校验响应 TID/QR/question，响应截断时自动回退 TCP
 - 标准库 `socket` 做 TCP connect 并计时，支持 IPv4 / IPv6
 - `-L/--list-interfaces` 列出本机网卡，`-I/--interface` 绑定物理网卡
 - `TCPING_INTERFACE` 环境变量固定网卡，换机器只改一次
-- 检测到 `198.18.0.0/15` fake-ip 直接报错，不输出假结果
+- 检测到 DNS 解析结果为 `198.18.0.0/15` fake-ip 直接报错，不输出假结果
 - 文本颜色、统计输出、JSON 输出
 - 单文件、无第三方依赖；Windows/Linux/macOS 共用同一份代码
 - Windows 绑定不需要管理员；Linux 需要 `CAP_NET_RAW`；macOS 权限不足时 `sudo`
@@ -52,7 +53,8 @@ sudo install -m 755 /tmp/tcping.py /usr/local/bin/tcping
 tcping -v
 ```
 
-需要 Python 3.8+（CI 覆盖 3.12/3.13）。GitHub 是唯一来源，内网也直接使用上面的地址。
+需要 Python 3.10+（CI 覆盖 3.10/3.11/3.12/3.13）。GitHub 是唯一来源，内网也直接使用上面的地址；
+生产环境建议固定 tag 或 commit，而不是长期从 `main` 安装。
 
 > `tcping-direct` **不是本项目的安装目标**：它是 NixOS/网关包装给同一份直连 wrapper 的显式别名。
 > 上游只安装 `tcping`；网关上的 `tcping` 本身已经绕过 tun。需要 `tcping-direct` 时由网关的
@@ -131,12 +133,12 @@ sudo tcping -I en0 github.com 443 -c 4    # macOS 接口名
 | 参数 | 作用 |
 |---|---|
 | `-c/--count N` | 探测次数，0 = 不限（默认 0，Ctrl+C 结束） |
-| `-i/--interval SEC` | 探测间隔秒数（默认 1） |
-| `-t/--timeout SEC` | 单次超时秒数（默认 3） |
+| `-i/--interval SEC` | 探测间隔秒数（默认 1，必须 > 0） |
+| `-t/--timeout SEC` | 单次超时秒数（默认 3，上限 86400） |
 | `-4/--ipv4` | 只解析 IPv4 |
 | `-6/--ipv6` | 只解析 IPv6 |
 | `-j/--json` | JSON 输出 |
-| `--dns A,B` | 自定义 DNS，逗号分隔 |
+| `--dns A,B` | 自定义 DNS 服务器 IP（IPv4/IPv6），逗号分隔 |
 | `-L/--list-interfaces` | 列出本机网卡（调用系统命令，不自动选择） |
 | `-I/--interface VALUE` | 绑定网卡：Windows 用 ifIndex，Linux/macOS 用接口名 |
 | `--no-interface` | 等价于 `--interface none`，本次不绑定 |
@@ -209,8 +211,10 @@ setx TCPING_INTERFACE 20
 ```
 
 ```bash
-# Linux / macOS：写进 ~/.bashrc 或 ~/.zshrc
+# Linux：写进 ~/.bashrc
 export TCPING_INTERFACE=eth0
+
+# macOS：写进 ~/.zshrc
 export TCPING_INTERFACE=en0
 ```
 
@@ -378,6 +382,7 @@ started_at, ended_at, duration_s
 | `0` | 至少一次成功 |
 | `1` | 全部失败，或解析失败 / fake-ip |
 | `2` | 参数、端口或网卡绑定错误 |
+| `130` | 初始化阶段（如 DNS 解析）被 Ctrl+C 中断 |
 
 ## 常见问题
 
@@ -397,8 +402,13 @@ started_at, ended_at, duration_s
 
 其他限制：
 
-- DNS 是普通 UDP 查询，不提供 DoH/DoT；DNS 被污染时仍可能拿到错误 IP。
-- fake-ip 检测只覆盖 `198.18.0.0/15`；自定义 fake-ip 段不在保护范围内。
+- DNS 默认走普通 UDP，响应被截断时自动改用 TCP 重试；不提供 DoH/DoT，DNS 被污染时仍可能拿到错误 IP。
+- `--dns` 只接受 IPv4/IPv6 字面量，不接受 `dns.google` 这类主机名（否则会退回系统 DNS）。
+- hostname 只通过 `--dns` 的服务器解析，不读 `/etc/hosts`、mDNS，也不走系统 DNS。
+- 一个域名有多个 A/AAAA 时只使用第一个地址，不会自动尝试其他 IP。
+- `-t` 对每个 DNS 服务器、每次 TCP connect 分别生效；默认两个 DNS 服务器时首包前最多等 2×timeout。
+- `-j` 会保留全部 probe；不限次数长时间运行时内存会持续增长，建议配合 `-c`。
+- fake-ip 检测只覆盖 `198.18.0.0/15`；自定义 fake-ip 段不在保护范围内。字面量 `198.18.x.x` 不会被拦截（只检查 DNS 解析结果）。
 - 绑定物理网卡只解决 TUN 接管，不解决 DNS 污染；两者要分别处理。
 - 本机 TUN 的 bypass 只影响 tcping 的 socket，不改变系统的全局路由。
 
