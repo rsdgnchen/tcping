@@ -14,13 +14,13 @@
 
 ```bash
 curl -fSsL -o /tmp/tcping.py \
-  http://192.168.31.9:3000/yaha/tcping/raw/branch/main/tcping.py
+  https://raw.githubusercontent.com/rsdgnchen/tcping/main/tcping.py
 
 sudo install -m 755 /tmp/tcping.py /usr/local/bin/tcping
 tcping -v
 ```
 
-需要 Python 3。
+需要 Python 3。内网环境可用部署文档里的 Gitea 镜像地址替换上面的 URL。
 
 ## 用法
 
@@ -150,5 +150,10 @@ ssh gateway -- tcping-direct -j 1.1.1.1 53 -c 1
 - `tcping` 只解决 DNS/fake-ip 下的“真实 IP 解析 + TCP 探测”；
   如果所在网络把普通 UDP DNS 劫持成 fake-ip，脚本会提示 `fake-ip`，请换用可信 DNS/真实 IP，或在网关机器上运行。
 - 在代理网关的 NixOS 配置中，脚本会被包成 UID 990 的 `tcping`；
-  这个独立仓库主要给 PC / 树莓派等客户端 curl 安装用。
-- 本仓库与 NixOS 配置仓库中的 `scripts/tcping.py` 保持同步；改脚本时两边都要更新。
+  这个独立仓库同时给 PC / 树莓派等客户端 curl 安装用。
+- NixOS 部署侧按 commit 固定引用本仓库的 `tcping.py`（`fetchurl` + sha256），
+  不再复制文件；升级时只需更新引用地址和 hash。
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。
