@@ -27,6 +27,10 @@ jobs:
           python tcping.py -v
           python tcping.py -h > /dev/null
 
+      - name: Non-UTF8 stdout does not crash
+        run: |
+          PYTHONIOENCODING=cp1252 python tcping.py -h > /dev/null
+
       - name: Probe a local TCP listener (JSON)
         run: |
           python - <<'PY'

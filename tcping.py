@@ -71,6 +71,20 @@ def iso_ts(dt):
     return dt.isoformat(timespec="seconds") if dt else None
 
 
+def _configure_stdio():
+    """Windows 非 UTF-8 控制台/管道下避免中文输出抛 UnicodeEncodeError。"""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        try:
+            if stream.isatty():
+                stream.reconfigure(errors="replace")
+            else:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, OSError, ValueError):
+            pass
+
+
 def interface_index(value):
     """把 --interface 的索引/名字转成 ifIndex。"""
     if value is None:
@@ -583,6 +597,7 @@ def probe(ip, port, timeout, ifindex=None):
 
 
 def main(argv=None):
+    _configure_stdio()
     argv = sys.argv[1:] if argv is None else argv
     try:
         (
