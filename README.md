@@ -74,9 +74,10 @@ tcping -L
 
 `-L` 直接调用系统命令，只输出精简信息，不会 dump 整张路由表：
 
-- **Windows**：`Get-NetAdapter` + `Get-NetIPConfiguration`，输出一张
-  `Name / ifIndex / Status / IPv4 / Gateway` 表；PowerShell 不可用时只提示
-  手动命令。
+- **Windows**：`Get-NetAdapter` + `Get-NetIPAddress` + `Get-NetRoute`
+  在内存里合并，输出一张 `Name / ifIndex / Status / IPv4 / Gateway` 表；
+  不再逐个网卡调用 `Get-NetIPConfiguration`，通常 1-2 秒。PowerShell 不可用时
+  只提示手动命令。
 - **Linux**：`ip -br addr` + `ip route show default`。
 - **macOS**：`ifconfig -l` + `route -n get default`。
 

@@ -22,7 +22,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.7.1"
+VERSION = "1.7.2"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
@@ -94,10 +94,8 @@ def interface_index(value):
     try:
         return socket.if_nametoindex(value)
     except (OSError, AttributeError) as exc:
-        raise ValueError(
-            "无法解析网卡 %r: %s（用 -L 查看；Windows 用 ifIndex，Linux/macOS 用接口名）"
-            % (value, exc)
-        )
+        hint = "Windows 用 ifIndex" if IS_WINDOWS else "用接口名"
+        raise ValueError("无法解析网卡 %r: %s（用 -L 查看；%s）" % (value, exc, hint))
 
 
 MAC_IP_BOUND_IF = 25
@@ -115,33 +113,47 @@ def _run_command(command):
 
 def list_interfaces():
     """调用系统自带命令列出网卡；不做自动选择。"""
-    print("# 选择有局域网 IP + 默认网关的物理网卡；排除 Mihomo/Wintun/WSL/VPN。")
-    print("# Windows 用 ifIndex，Linux/macOS 用接口名。")
-    print("# 指定: tcping -I <IDX 或接口名> <host> <port>")
-    print(flush=True)
     if IS_WINDOWS:
+        print("# 选择有局域网 IP + 默认网关的物理网卡；排除 Mihomo/Wintun/WSL/VPN。")
+        print("# 指定: tcping -I <ifIndex> <host> <port>")
+        print(flush=True)
         script = (
+            "$ips=@{}; Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
+            "ForEach-Object { $i=[string]$_.InterfaceIndex; $ips[$i]=$_.IPAddress }; "
+            "$gws=@{}; Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+            "ForEach-Object { $i=[string]$_.InterfaceIndex; $gws[$i]=$_.NextHop }; "
             "Get-NetAdapter | Sort-Object ifIndex | ForEach-Object { "
-            "$c = Get-NetIPConfiguration -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue; "
-            "[PSCustomObject]@{"
-            "Name=$_.Name; ifIndex=$_.ifIndex; Status=$_.Status; "
-            "IPv4=($c.IPv4Address.IPAddress -join ','); "
-            "Gateway=$c.IPv4DefaultGateway.NextHop"
-            "} } | Format-Table -AutoSize"
+            "$i=[string]$_.ifIndex; "
+            "[PSCustomObject]@{Name=$_.Name; ifIndex=$_.ifIndex; Status=$_.Status; "
+            "IPv4=$ips[$i]; Gateway=$gws[$i]} "
+            "} | Format-Table -AutoSize"
         )
         if not _run_command([
             "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script,
         ]):
             print("# PowerShell 不可用；请手动运行：")
             print("Get-NetAdapter | Select-Object Name, ifIndex, Status")
-            print("Get-NetIPConfiguration | Select-Object InterfaceAlias, InterfaceIndex, IPv4DefaultGateway")
+            print("Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias, InterfaceIndex, IPAddress")
+            print("Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Select-Object InterfaceIndex, NextHop")
+        print()
+        print("# 固定: setx TCPING_INTERFACE <ifIndex>")
     elif IS_LINUX:
+        print("# 选择有局域网 IP + 默认网关的物理网卡；排除 tun/wg/docker/veth。")
+        print("# 指定: sudo tcping -I <ifname> <host> <port>（需要 CAP_NET_RAW）")
+        print(flush=True)
         if not _run_command(["ip", "-br", "addr"]):
             print("# ip 不可用；请手动运行：ifconfig -a")
         _run_command(["ip", "route", "show", "default"])
+        print()
+        print("# 固定: export TCPING_INTERFACE=<ifname>")
     elif IS_MACOS:
+        print("# 选择有局域网 IP + 默认网关的物理网卡；排除 utun/tun。")
+        print("# 指定: sudo tcping -I <ifname> <host> <port>（权限不足时）")
+        print(flush=True)
         _run_command(["ifconfig", "-l"])
         _run_command(["route", "-n", "get", "default"])
+        print()
+        print("# 固定: export TCPING_INTERFACE=<ifname>")
     else:
         print("当前平台不支持 -L，请用系统命令查看网卡。")
     return 0
@@ -207,7 +219,7 @@ def usage():
   -L, --list-interfaces
                       列出本机网卡（调用系统命令）
   -I, --interface VALUE
-                      绑定网卡：Windows 用 ifIndex，Linux/macOS 用接口名
+                      绑定网卡（用 -L 查看；默认不绑定）
   --no-interface      等价于 --interface none
   --color MODE        颜色：auto（默认）/ always / never
   --no-color          等价于 --color never
@@ -220,7 +232,6 @@ def usage():
   tcping -6 -c 4 2606:4700:4700::1111 443
   tcping -L
   tcping -I 20 github.com 443 -c 4
-  TCPING_INTERFACE=eth0 tcping github.com 443 -c 4
 """
     )
 
