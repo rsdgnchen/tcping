@@ -85,3 +85,12 @@ jobs:
       - name: Bad arguments exit 2
         run: |
           python tcping.py 1.1.1.1 70000 || test $? -eq 2
+
+      - name: Interface option validation
+        run: |
+          python tcping.py -h | grep -q -- "--interface"
+          set +e
+          python tcping.py --interface 999999 127.0.0.1 1 -c 1
+          code=$?
+          set -e
+          test "$code" -eq 2

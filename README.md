@@ -8,6 +8,7 @@
 - 探测行延迟配色：`<100ms` 绿，`100-399ms` 黄，`>=400ms` 红
 - `successful` 数值绿色，`unsuccessful` 数值红色
 - `rtt min/avg/max` 标签白色，三个值分别按各自延迟着色
+- `--interface` 把 DNS 和探测 socket 绑到指定物理网卡，绕过 Clash/mihomo TUN
 - 检测到 `198.18.x`（mihomo fake-ip）会直接报错，不输出假结果
 
 ## 安装
@@ -30,6 +31,7 @@ tcping github.com 443 -c 4
 tcping -c 4 github.com 443
 tcping -6 -c 4 2606:4700:4700::1111 443
 tcping -j 1.1.1.1 53 -c 1
+tcping --interface 12 github.com 443 -c 4
 ```
 
 参数：
@@ -43,12 +45,65 @@ tcping -j 1.1.1.1 53 -c 1
 | `-6/--ipv6` | 只解析 IPv6 |
 | `-j/--json` | JSON 输出 |
 | `--dns A,B` | 自定义 DNS |
+| `-I/--interface IFINDEX` | 绑定物理网卡绕过 TUN（Windows 用 `Get-NetAdapter` 的 ifIndex） |
 | `--color auto|always|never` | 颜色模式（默认 auto） |
 | `--no-color` | 关闭颜色 |
 | `-h/--help` | 帮助 |
 | `-v/--version` | 版本 |
 
 颜色默认只在 TTY 下开启；管道、`-j`、`NO_COLOR=1`、`TERM=dumb` 自动关闭。
+
+## Windows：绕过 Clash/mihomo TUN
+
+TUN 是按路由接管所有进程的，`tcping` 换 DNS 服务器（`--dns`）不会改变
+数据包从哪张网卡出去，所以探测仍然会被 mihomo 在本机接住，RTT 会稳定在
+`0.5ms` 左右。`--interface` 在 socket 层用 Windows 的
+`IP_UNICAST_IF`/`IPV6_UNICAST_IF` 强制走物理网卡，DNS 查询和 TCP 探测都生效。
+
+先找物理网卡的 `ifIndex`（不要选 Mihomo/Clash 的 TUN 网卡）：
+
+```powershell
+Get-NetIPConfiguration |
+  Where-Object { $_.IPv4DefaultGateway -and $_.InterfaceAlias -notmatch 'Mihomo|Clash|TUN|wintun' } |
+  Select-Object InterfaceAlias, InterfaceIndex,
+    @{n='Gateway'; e={$_.IPv4DefaultGateway.NextHop}}
+```
+
+也可以直接看所有网卡：
+
+```powershell
+Get-NetAdapter | Select-Object Name, InterfaceDescription, ifIndex, Status
+```
+
+然后：
+
+```powershell
+tcping --interface 12 github.com 443 -c 4
+```
+
+- 不需要管理员权限，不需要改路由表。
+- 只影响 tcping 自己，TUN 仍然对其他程序生效。
+- 对任意目标都通用，不需要按域名/IP 单独配置。
+- 如果公司网络本身不允许直连，结果会是超时；那才是真实的直连结果。
+
+`tcping.exe` 这类已打包的 exe 需要重新打包，或者直接用 Python 跑：
+
+```powershell
+python tcping.py --interface 12 github.com 443 -c 4
+
+# 需要更新 exe 时（PyInstaller）：
+pip install pyinstaller
+pyinstaller --onefile --name tcping tcping.py
+```
+
+说明：
+
+- `--interface` 只解决 TUN 接管，不解决 DNS 污染。公司内网应使用公司 DNS
+  或直接传真实 IP；被污染时 `--dns` 仍可能返回错误地址。
+- 如果 Clash 开了「严格路由」，Windows 的 WFP 可能拦掉非 TUN 网卡的 53
+  端口，导致 DNS 直连失败；此时关掉严格路由，或改用真实 IP 测 TCP。
+- Linux 下 `--interface` 使用 `SO_BINDTODEVICE`，需要 root 或
+  `CAP_NET_RAW`；网关上的 UID wrapper 不需要这个参数。
 
 ## 统计输出
 
@@ -65,10 +120,11 @@ duration: 1.1s (2026-12-04 00:52:16 -> 2026-12-04 00:52:17)
 `unsuccessful`、`min_ms`、`avg_ms`、`max_ms`、`last_success`、`last_failure`、
 `started_at`、`ended_at`、`duration_s`；每个 probe 额外带 `at`。
 
-## 远端使用（推荐）
+## 远端使用（可选）
 
-如果客户端走代理网关，本地跑 tcping 仍会被 fake-ip/透明代理影响；
-推荐 SSH 到网关执行。
+如果客户端走代理网关，本地 DNS 可能被 fake-ip/透明代理影响；想从网关的
+网络位置测试时，SSH 到网关执行仍然最稳。Windows 本地只想绕过 TUN 时，
+优先用上面的 `--interface`。
 
 ### SSH Host
 
@@ -148,7 +204,7 @@ ssh gateway -- tcping-direct -j 1.1.1.1 53 -c 1
 ## 说明
 
 - `tcping` 只解决 DNS/fake-ip 下的“真实 IP 解析 + TCP 探测”；
-  如果所在网络把普通 UDP DNS 劫持成 fake-ip，脚本会提示 `fake-ip`，请换用可信 DNS/真实 IP，或在网关机器上运行。
+  如果所在网络把普通 UDP DNS 劫持成 fake-ip，脚本会提示 `fake-ip`，请换用可信 DNS/真实 IP、加 `--interface` 绑物理网卡，或在网关机器上运行。
 - 在代理网关的 NixOS 配置中，脚本会被包成 UID 990 的 `tcping`；
   这个独立仓库同时给 PC / 树莓派等客户端 curl 安装用。
 - NixOS 部署侧按 commit 固定引用本仓库的 `tcping.py`（`fetchurl` + sha256），

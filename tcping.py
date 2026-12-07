@@ -5,6 +5,10 @@ Standalone single-file tool: no third-party packages, no compile step.
 On the gateway host the Nix wrapper runs it as the `nettest` UID so traffic
 bypasses mihomo tun/fake-ip; on a PC/Pi it can be installed directly and runs
 as the current user.
+
+On Windows, --interface binds both the DNS UDP socket and the TCP probe socket
+to a physical NIC (IP_UNICAST_IF), so tcping bypasses Clash/mihomo TUN without
+changing the system route table or disabling TUN for other applications.
 """
 
 import ipaddress
@@ -17,8 +21,15 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
+
+IS_WINDOWS = sys.platform == "win32"
+# Windows: IP_UNICAST_IF / IPV6_UNICAST_IF are both 31, value in network byte order.
+# Linux: there is no stdlib constant; SO_BINDTODEVICE is used instead.
+IP_UNICAST_IF = getattr(socket, "IP_UNICAST_IF", 31 if IS_WINDOWS else 50)
+IPV6_UNICAST_IF = getattr(socket, "IPV6_UNICAST_IF", 31 if IS_WINDOWS else 50)
+SO_BINDTODEVICE = getattr(socket, "SO_BINDTODEVICE", 25)
 
 USE_COLOR = False
 C_RESET = "\033[0m"
@@ -55,6 +66,44 @@ def iso_ts(dt):
     return dt.isoformat(timespec="seconds") if dt else None
 
 
+def interface_index(value):
+    """把 --interface 的索引/名字转成 ifIndex。"""
+    if value is None:
+        return None
+    if value.isdigit():
+        index = int(value)
+        if index <= 0:
+            raise ValueError("网卡索引必须大于 0")
+        return index
+    try:
+        return socket.if_nametoindex(value)
+    except (OSError, AttributeError) as exc:
+        raise ValueError(
+            "无法解析网卡 %r: %s（Windows 请用 Get-NetAdapter 的 ifIndex）"
+            % (value, exc)
+        )
+
+
+def bind_interface(sock, index):
+    """让 socket 从指定网卡发出，绕过 TUN 的默认路由。"""
+    if index is None:
+        return
+    if IS_WINDOWS:
+        # 网络字节序（大端）；IPv4/IPv6 都是接口索引。
+        value = struct.pack("!I", index)
+        if sock.family == socket.AF_INET6:
+            sock.setsockopt(socket.IPPROTO_IPV6, IPV6_UNICAST_IF, value)
+        else:
+            sock.setsockopt(socket.IPPROTO_IP, IP_UNICAST_IF, value)
+        return
+    if sys.platform.startswith("linux"):
+        # 需要 root 或 CAP_NET_RAW；普通用户失败时会给出明确错误。
+        name = socket.if_indextoname(index)
+        sock.setsockopt(socket.SOL_SOCKET, SO_BINDTODEVICE, name.encode())
+        return
+    raise OSError("当前平台不支持 --interface")
+
+
 def usage():
     print(
         """用法: tcping <host/ip> <port> [选项]
@@ -67,6 +116,8 @@ def usage():
   -6, --ipv6          只解析 IPv6
   -j, --json          JSON 输出
   --dns SERVERS       DNS 服务器，逗号分隔（默认 223.5.5.5,119.29.29.29）
+  -I, --interface IFINDEX
+                      绑定物理网卡绕过 TUN（Windows 用 Get-NetAdapter 的 ifIndex）
   --color MODE        颜色：auto（默认）/ always / never
   --no-color          等价于 --color never
   -h, --help          显示帮助
@@ -76,6 +127,7 @@ def usage():
   tcping 1.1.1.1 443 -c 4
   tcping -c 4 github.com 443
   tcping -6 -c 4 2606:4700:4700::1111 443
+  tcping --interface 12 github.com 443 -c 4
 """
     )
 
@@ -122,7 +174,7 @@ def read_name(data, off):
         off += 1 + length
 
 
-def dns_query(name, qtype, server, timeout):
+def dns_query(name, qtype, server, timeout, ifindex=None):
     tid = random.randrange(0, 65536)
     packet = (
         struct.pack("!HHHHHH", tid, 0x0100, 1, 0, 0, 0)
@@ -131,6 +183,7 @@ def dns_query(name, qtype, server, timeout):
     )
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
+        bind_interface(sock, ifindex)
         sock.settimeout(timeout)
         sock.sendto(packet, (server, 53))
         data, _ = sock.recvfrom(4096)
@@ -172,17 +225,17 @@ def dns_query(name, qtype, server, timeout):
     return ips, cnames
 
 
-def resolve(name, qtype, servers, timeout, depth=0):
+def resolve(name, qtype, servers, timeout, depth=0, ifindex=None):
     for server in servers:
         try:
-            ips, cnames = dns_query(name, qtype, server, timeout)
+            ips, cnames = dns_query(name, qtype, server, timeout, ifindex=ifindex)
         except (OSError, ValueError):
             continue
         if ips:
             return ips
         if cnames and depth < 3:
             for cname in cnames:
-                found = resolve(cname, qtype, servers, timeout, depth + 1)
+                found = resolve(cname, qtype, servers, timeout, depth + 1, ifindex=ifindex)
                 if found:
                     return found
     return []
@@ -196,6 +249,7 @@ def parse_args(argv):
     json_out = False
     color_mode = "auto"
     servers = list(DEFAULT_DNS)
+    interface = None
     positional = []
 
     i = 0
@@ -219,6 +273,11 @@ def parse_args(argv):
         elif arg == "--no-color":
             color_mode = "never"
             i += 1
+        elif arg in ("-I", "--interface"):
+            if i + 1 >= len(argv):
+                raise SystemExit("缺少参数: " + arg)
+            interface = argv[i + 1]
+            i += 2
         elif arg == "--color":
             if i + 1 >= len(argv):
                 raise SystemExit("缺少参数: --color")
@@ -256,7 +315,10 @@ def parse_args(argv):
     if len(positional) != 2:
         usage()
         raise SystemExit(2)
-    return positional[0], int(positional[1]), count, interval, timeout, family, json_out, color_mode, servers
+    return (
+        positional[0], int(positional[1]), count, interval, timeout,
+        family, json_out, color_mode, servers, interface,
+    )
 
 
 def literal_ip(host):
@@ -267,13 +329,14 @@ def literal_ip(host):
     return str(addr), (6 if addr.version == 6 else 4)
 
 
-def probe(ip, port, timeout):
+def probe(ip, port, timeout, ifindex=None):
     is6 = ":" in ip
     family = socket.AF_INET6 if is6 else socket.AF_INET
     sock = socket.socket(family, socket.SOCK_STREAM)
-    sock.settimeout(timeout)
-    start = time.perf_counter()
     try:
+        bind_interface(sock, ifindex)
+        sock.settimeout(timeout)
+        start = time.perf_counter()
         if is6:
             sock.connect((ip, port, 0, 0))
         else:
@@ -288,7 +351,10 @@ def probe(ip, port, timeout):
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
-        host, port, count, interval, timeout, family, json_out, color_mode, servers = parse_args(argv)
+        (
+            host, port, count, interval, timeout, family,
+            json_out, color_mode, servers, interface,
+        ) = parse_args(argv)
     except (ValueError, SystemExit) as exc:
         if isinstance(exc, SystemExit) and exc.code == 0:
             return 0
@@ -299,6 +365,23 @@ def main(argv=None):
     if not (1 <= port <= 65535):
         print("端口必须在 1-65535", file=sys.stderr)
         return 2
+
+    try:
+        ifindex = interface_index(interface)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    if ifindex is not None:
+        try:
+            check_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            try:
+                bind_interface(check_sock, ifindex)
+            finally:
+                check_sock.close()
+        except OSError as exc:
+            print("无法绑定网卡 %d: %s" % (ifindex, exc), file=sys.stderr)
+            return 2
 
     global USE_COLOR
     if json_out or color_mode == "never":
@@ -327,7 +410,7 @@ def main(argv=None):
         qtypes = [1] if family == 4 else [28] if family == 6 else [1, 28]
         ip = ""
         for qtype in qtypes:
-            ips = resolve(host, qtype, servers, timeout)
+            ips = resolve(host, qtype, servers, timeout, ifindex=ifindex)
             if ips:
                 ip = ips[0]
                 break
@@ -337,7 +420,10 @@ def main(argv=None):
 
     if fake_net is not None and ipaddress.ip_address(ip) in fake_net:
         print("解析到 fake-ip %s；本机 DNS 被 mihomo 接管。" % ip, file=sys.stderr)
-        print("请在代理网关机器上运行 tcping（使用直连 UID wrapper），或改用真实 IP。", file=sys.stderr)
+        print(
+            "请改用真实 IP、加 --interface 绑物理网卡，或在代理网关机器上运行 tcping。",
+            file=sys.stderr,
+        )
         return 1
 
     results = []
@@ -351,7 +437,7 @@ def main(argv=None):
 
     try:
         while count == 0 or len(results) < count:
-            ok, rtt, err = probe(ip, port, timeout)
+            ok, rtt, err = probe(ip, port, timeout, ifindex=ifindex)
             ended_at = now_local()
             results.append({"ok": ok, "rtt_ms": rtt, "error": err, "at": iso_ts(ended_at)})
             if ok:
