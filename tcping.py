@@ -6,9 +6,11 @@ On the gateway host the Nix wrapper runs it as the `nettest` UID so traffic
 bypasses mihomo tun/fake-ip; on a PC/Pi it can be installed directly and runs
 as the current user.
 
-On Windows, --interface binds both the DNS UDP socket and the TCP probe socket
-to a physical NIC (IP_UNICAST_IF), so tcping bypasses Clash/mihomo TUN without
-changing the system route table or disabling TUN for other applications.
+On Windows, the physical NIC is auto-detected by default and both the DNS UDP
+socket and the TCP probe socket are bound to it (IP_UNICAST_IF), so tcping
+bypasses Clash/mihomo TUN without changing the system route table or disabling
+TUN for other applications. Use --interface IFINDEX to override the detected
+NIC, or --no-interface to disable binding.
 """
 
 import ipaddress
@@ -17,11 +19,12 @@ import os
 import random
 import socket
 import struct
+import subprocess
 import sys
 import time
 from datetime import datetime
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
@@ -84,6 +87,109 @@ def interface_index(value):
         )
 
 
+VIRTUAL_IFACE_PREFIXES = (
+    "lo", "tun", "tap", "wg", "utun", "clash", "mihomo", "meta",
+    "docker", "br-", "veth", "virbr", "vmnet", "tailscale", "zt",
+)
+
+
+def _windows_auto_interface():
+    """用 PowerShell 找有默认路由的物理网卡；失败返回 None。"""
+    script = (
+        "$phys = @(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty ifIndex); "
+        "if (-not $phys) { $phys = @(Get-NetAdapter -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.Status -eq 'Up' } | Select-Object -ExpandProperty ifIndex) }; "
+        "$route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
+        "Where-Object { $phys -contains $_.InterfaceIndex -and "
+        "$_.InterfaceAlias -notmatch 'Mihomo|Clash|TUN|wintun|Meta|sing-box' } | "
+        "Sort-Object RouteMetric | Select-Object -First 1; "
+        "if ($route) { $route.InterfaceIndex }"
+    )
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for exe in ("powershell.exe", "pwsh.exe"):
+        try:
+            proc = subprocess.run(
+                [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
+                capture_output=True, text=True, errors="replace", timeout=5,
+                creationflags=flags,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue
+        for line in reversed(proc.stdout.splitlines()):
+            line = line.strip()
+            if line.isdigit():
+                index = int(line)
+                if index > 0:
+                    return index
+    return None
+
+
+def _linux_auto_interface():
+    """从 /proc/net/route 找默认路由的物理网卡；失败返回 None。"""
+    try:
+        with open("/proc/net/route", "r", encoding="ascii", errors="ignore") as handle:
+            next(handle, None)
+            candidates = []
+            for line in handle:
+                parts = line.split()
+                if len(parts) < 8:
+                    continue
+                iface, dest, _gateway, flags, _ref, _use, metric, mask = parts[:8]
+                if dest != "00000000" or mask != "00000000":
+                    continue
+                try:
+                    if not (int(flags, 16) & 0x1):
+                        continue
+                    candidates.append((int(metric), iface))
+                except ValueError:
+                    continue
+    except OSError:
+        return None
+    for _metric, iface in sorted(candidates):
+        if iface.startswith(VIRTUAL_IFACE_PREFIXES):
+            continue
+        try:
+            return socket.if_nametoindex(iface)
+        except OSError:
+            continue
+    return None
+
+
+def auto_interface():
+    if IS_WINDOWS:
+        return _windows_auto_interface()
+    if sys.platform.startswith("linux"):
+        return _linux_auto_interface()
+    return None
+
+
+def resolve_interface(value):
+    """None=平台默认；auto=自动；none/off=不绑定；其他=索引/名字。"""
+    if value is None:
+        if IS_WINDOWS:
+            index = auto_interface()
+            if index is None:
+                print(
+                    "警告: 未能自动选择物理网卡，将按系统路由探测（可能经过 TUN）。",
+                    file=sys.stderr,
+                )
+                print(
+                    "可用 --interface IFINDEX 手动指定，或 --no-interface 关闭绑定。",
+                    file=sys.stderr,
+                )
+            return index
+        return None
+    if value in ("none", "off"):
+        return None
+    if value == "auto":
+        index = auto_interface()
+        if index is None:
+            raise ValueError("无法自动选择物理网卡；请用 --interface IFINDEX 指定")
+        return index
+    return interface_index(value)
+
+
 def bind_interface(sock, index):
     """让 socket 从指定网卡发出，绕过 TUN 的默认路由。"""
     if index is None:
@@ -116,8 +222,9 @@ def usage():
   -6, --ipv6          只解析 IPv6
   -j, --json          JSON 输出
   --dns SERVERS       DNS 服务器，逗号分隔（默认 223.5.5.5,119.29.29.29）
-  -I, --interface IFINDEX
-                      绑定物理网卡绕过 TUN（Windows 用 Get-NetAdapter 的 ifIndex）
+  -I, --interface IFINDEX|auto|none
+                      绑定网卡（Windows 默认 auto，其它平台默认 none）
+  --no-interface      等价于 --interface none
   --color MODE        颜色：auto（默认）/ always / never
   --no-color          等价于 --color never
   -h, --help          显示帮助
@@ -128,6 +235,7 @@ def usage():
   tcping -c 4 github.com 443
   tcping -6 -c 4 2606:4700:4700::1111 443
   tcping --interface 12 github.com 443 -c 4
+  tcping --no-interface 1.1.1.1 443 -c 4
 """
     )
 
@@ -278,6 +386,9 @@ def parse_args(argv):
                 raise SystemExit("缺少参数: " + arg)
             interface = argv[i + 1]
             i += 2
+        elif arg == "--no-interface":
+            interface = "none"
+            i += 1
         elif arg == "--color":
             if i + 1 >= len(argv):
                 raise SystemExit("缺少参数: --color")
@@ -367,7 +478,7 @@ def main(argv=None):
         return 2
 
     try:
-        ifindex = interface_index(interface)
+        ifindex = resolve_interface(interface)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -425,6 +536,10 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 1
+
+    # 回环目标不需要（也不应该）绑物理网卡。
+    if ifindex is not None and ipaddress.ip_address(ip).is_loopback:
+        ifindex = None
 
     results = []
     started_at = now_local()

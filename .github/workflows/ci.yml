@@ -89,6 +89,7 @@ jobs:
       - name: Interface option validation
         run: |
           python tcping.py -h | grep -q -- "--interface"
+          python tcping.py -h | grep -q -- "--no-interface"
           set +e
           python tcping.py --interface 999999 127.0.0.1 1 -c 1
           code=$?
