@@ -22,7 +22,7 @@ import sys
 import time
 from datetime import datetime
 
-VERSION = "1.7.2"
+VERSION = "1.7.3"
 DEFAULT_DNS = ["223.5.5.5", "119.29.29.29"]
 
 IS_WINDOWS = sys.platform == "win32"
@@ -114,29 +114,15 @@ def _run_command(command):
 def list_interfaces():
     """调用系统自带命令列出网卡；不做自动选择。"""
     if IS_WINDOWS:
-        print("# 选择有局域网 IP + 默认网关的物理网卡；排除 Mihomo/Wintun/WSL/VPN。")
-        print("# 指定: tcping -I <ifIndex> <host> <port>")
+        print("# 选择 State/状态 为 connected/已连接 的以太网/WLAN；排除 Mihomo/Wintun/WSL/VPN。")
+        print("# 指定: tcping -I <Idx> <host> <port>")
         print(flush=True)
-        script = (
-            "$ips=@{}; Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | "
-            "ForEach-Object { $i=[string]$_.InterfaceIndex; $ips[$i]=$_.IPAddress }; "
-            "$gws=@{}; Get-NetRoute -AddressFamily IPv4 -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | "
-            "ForEach-Object { $i=[string]$_.InterfaceIndex; $gws[$i]=$_.NextHop }; "
-            "Get-NetAdapter | Sort-Object ifIndex | ForEach-Object { "
-            "$i=[string]$_.ifIndex; "
-            "[PSCustomObject]@{Name=$_.Name; ifIndex=$_.ifIndex; Status=$_.Status; "
-            "IPv4=$ips[$i]; Gateway=$gws[$i]} "
-            "} | Format-Table -AutoSize"
-        )
-        if not _run_command([
-            "powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script,
-        ]):
-            print("# PowerShell 不可用；请手动运行：")
+        if not _run_command(["netsh", "interface", "ipv4", "show", "interfaces"]):
+            print("# netsh 不可用；请手动运行：")
             print("Get-NetAdapter | Select-Object Name, ifIndex, Status")
-            print("Get-NetIPAddress -AddressFamily IPv4 | Select-Object InterfaceAlias, InterfaceIndex, IPAddress")
-            print("Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Select-Object InterfaceIndex, NextHop")
         print()
-        print("# 固定: setx TCPING_INTERFACE <ifIndex>")
+        print("# 固定: setx TCPING_INTERFACE <Idx>")
+        print('# 清空: [Environment]::SetEnvironmentVariable("TCPING_INTERFACE", $null, "User")')
     elif IS_LINUX:
         print("# 选择有局域网 IP + 默认网关的物理网卡；排除 tun/wg/docker/veth。")
         print("# 指定: sudo tcping -I <ifname> <host> <port>（需要 CAP_NET_RAW）")
@@ -146,6 +132,7 @@ def list_interfaces():
         _run_command(["ip", "route", "show", "default"])
         print()
         print("# 固定: export TCPING_INTERFACE=<ifname>")
+        print("# 清空: unset TCPING_INTERFACE")
     elif IS_MACOS:
         print("# 选择有局域网 IP + 默认网关的物理网卡；排除 utun/tun。")
         print("# 指定: sudo tcping -I <ifname> <host> <port>（权限不足时）")
@@ -154,6 +141,7 @@ def list_interfaces():
         _run_command(["route", "-n", "get", "default"])
         print()
         print("# 固定: export TCPING_INTERFACE=<ifname>")
+        print("# 清空: unset TCPING_INTERFACE")
     else:
         print("当前平台不支持 -L，请用系统命令查看网卡。")
     return 0

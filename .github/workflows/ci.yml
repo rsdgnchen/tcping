@@ -131,7 +131,7 @@ jobs:
           $out = python tcping.py -L 2>&1 | Out-String
           Write-Output $out
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          if ($out -notmatch "ifIndex") { exit 1 }
+          if ($out -notmatch "Idx") { exit 1 }
           exit 0
 
       - name: Default probe

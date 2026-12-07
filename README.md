@@ -74,10 +74,9 @@ tcping -L
 
 `-L` 直接调用系统命令，只输出精简信息，不会 dump 整张路由表：
 
-- **Windows**：`Get-NetAdapter` + `Get-NetIPAddress` + `Get-NetRoute`
-  在内存里合并，输出一张 `Name / ifIndex / Status / IPv4 / Gateway` 表；
-  不再逐个网卡调用 `Get-NetIPConfiguration`，通常 1-2 秒。PowerShell 不可用时
-  只提示手动命令。
+- **Windows**：`netsh interface ipv4 show interfaces`，直接输出
+  `Idx / State / Name`，通常 1 秒内；需要 IP/网关时用
+  `Get-NetIPConfiguration` 或 `ipconfig` 另查。
 - **Linux**：`ip -br addr` + `ip route show default`。
 - **macOS**：`ifconfig -l` + `route -n get default`。
 
@@ -102,11 +101,15 @@ sudo tcping -I en0 github.com 443 -c 4    # macOS：接口名
 
 ```powershell
 setx TCPING_INTERFACE 20
+# 清空（用户环境变量；重开终端生效）
+[Environment]::SetEnvironmentVariable("TCPING_INTERFACE", $null, "User")
+Remove-Item Env:TCPING_INTERFACE -ErrorAction SilentlyContinue
 ```
 
 ```bash
 export TCPING_INTERFACE=eth0   # 写进 ~/.bashrc / ~/.zshrc
 export TCPING_INTERFACE=en0    # macOS
+unset TCPING_INTERFACE         # 清空当前会话，并删除 profile 里的 export 行
 ```
 
 优先级：`-I/--interface` > `TCPING_INTERFACE` > 不绑定。
